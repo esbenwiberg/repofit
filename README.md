@@ -53,6 +53,50 @@ repofit help                    # show common commands and examples
 repofit help check              # show options for one command
 ```
 
+### Ban comments in source code
+
+`repofit comments` is an opt-in, unscored `no-comments` rule for JavaScript,
+TypeScript, JSX, and TSX in a Git worktree. Run it in CI without `--write`:
+
+```bash
+repofit comments                                      # all supported source files
+repofit comments --base HEAD                          # only added/edited lines since HEAD
+repofit comments --base "$(git merge-base HEAD origin/main)" src
+repofit comments --base HEAD --write src              # remove clearly redundant comments
+repofit comments --json src                           # give an agent per-comment recommendations
+```
+
+Paths are optional files or directories relative to the worktree root. The
+scan reads tracked and unignored untracked files from the **working tree**,
+not the staging area. With `--base`, the comparison uses the supplied commit
+as-is; in PR CI, fetch the base and use its merge base to enforce the rule only
+on the PR’s changes. A comment is in scope if any of its lines intersect
+added or edited lines. Consecutive standalone `//` lines at the same
+indentation form one block; tool directives and inline comments stay separate.
+New files are checked in full; detected Git renames are compared against
+their previous path.
+
+Every finding recommends how to remove the comment without losing what it
+was doing. For example, “use `client.request()` instead of `fetch()`” suggests
+a scoped lint rule whose diagnostic names the supported client, but only if
+RepoFit can cite a matching parsed call in the same file. Import-boundary
+suggestions likewise require a matching parsed import. A comment
+that says “flush pending writes before closing” suggests putting that order
+in the API and testing it. Workarounds, rationale, and tool directives get
+other manual recommendations. These suggestions are heuristic, not verified
+repo policy; review them in context.
+
+`--write` deletes only empty or decorative comments and narrowly matched
+restatements, such as `// Return total` immediately above `return total;`.
+It preserves line breaks and token separation, and skips blocks that span
+unchanged lines in `--base` mode. All other comments still
+fail the rule until handled. `--json` includes each comment excerpt, a fix
+strategy and instruction, and exact edit spans when available (zero-based
+UTF-16 offsets into the original file, with `end` exclusive). Exit codes:
+`0` no comments remain in scope, `1` comments remain, `2` the scan or write
+could not complete. Parse failures and scan limits (1 MiB per file, 64 MiB
+total) are errors, not quiet passes.
+
 ## What it scores
 
 Six dimensions, weighted into one fitness score:
