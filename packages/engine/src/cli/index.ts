@@ -35,6 +35,7 @@ Examples:
                                                   run the full scan and write an HTML report
   repofit check --accept                         accept current scores as the baseline
   repofit explain <id>                           inspect a probe or dimension
+  repofit comments --base HEAD                     reject comments on changed JS/TS lines
   repofit help check                             show help for a specific command
 `;
 
@@ -176,6 +177,30 @@ export function createProgram(): Command {
               judgeTransport: opts.judgeTransport as "api" | "openai" | "cli" | "codex" | undefined,
             }),
           );
+        } catch (err) {
+          console.error(`repofit: ${errorMessage(err)}`);
+          process.exitCode = 2;
+        }
+      },
+    );
+
+  program
+    .command("comments [paths...]")
+    .description("Enforce no comments in JS/TS files. Suggest what to replace each comment with.")
+    .option("--cwd <path>", "Working directory inside the Git worktree.", process.cwd())
+    .option("--base <ref>", "Only check current lines added or changed since this Git commit.")
+    .option("--write", "Remove only clearly redundant comments from the working tree.")
+    .option("--json", "Emit recommendations and any exact removal edits as JSON.")
+    .action(
+      async (
+        paths: string[],
+        opts: { cwd: string; base?: string; write?: boolean; json?: boolean },
+      ) => {
+        try {
+          const { comments } = await import("./comments.js");
+          const { stdout, exitCode } = await comments({ ...opts, paths });
+          process.stdout.write(stdout);
+          process.exitCode = exitCode;
         } catch (err) {
           console.error(`repofit: ${errorMessage(err)}`);
           process.exitCode = 2;
