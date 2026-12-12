@@ -20,9 +20,12 @@ import { renderHuman } from "../reporters/human-minimal.js";
 import { buildReport, type ReportInput, renderJson } from "../reporters/json.js";
 import { renderMarkdown } from "../reporters/markdown.js";
 import { renderSarif } from "../reporters/sarif.js";
-import { DEFAULT_TIERS, runProbesDetailed } from "../runner/tiered.js";
+import { workspaceSummary } from "../reporters/workspaces.js";
+import { DEFAULT_TIERS, expired, runProbesDetailed } from "../runner/tiered.js";
 import type { Tier } from "../sdk/types.js";
+import { displayArgs, displayExecution, redact } from "../util/diagnostics.js";
 import { gitHeadCommit, gitIgnoresPath } from "../util/git.js";
+import { compareScan, scanContext } from "../verdict/comparison.js";
 import { detectDrift } from "../verdict/drift.js";
 import { computeVerdict } from "../verdict/index.js";
 import { writeAcceptedBaseline, writeInitialConfig } from "./bootstrap.js";
@@ -42,6 +45,11 @@ export type CheckOptions = {
   comment?: string | undefined;
   include?: string[];
   noCache?: boolean;
+  profile?: "core" | "default";
+  model?: string;
+  timingSamples?: number;
+  plan?: boolean;
+  diagnostics?: boolean;
   judgeTransport?: "api" | "cli" | "openai" | "codex";
   /**
    * Pairs of `name=path` strings dispatched to reporter plugins loaded from
@@ -52,13 +60,20 @@ export type CheckOptions = {
 };
 
 export async function check(opts: CheckOptions): Promise<number> {
+  if (opts.timingSamples !== undefined && ![1, 3, 5].includes(opts.timingSamples))
+    throw new Error("--timing-samples must be 1, 3 or 5");
+  if (opts.plan && (opts.init || opts.accept))
+    throw new Error("--plan cannot be used with --init or --accept");
+  if (opts.accept && opts.probe) throw new Error("Cannot accept a single-probe baseline");
   if (opts.init) {
     const defaultCorpus = await loadCorpora();
     const created = await writeInitialConfig({ cwd: opts.cwd, corpus: defaultCorpus });
     console.log(
       `wrote ${CONFIG_FILENAME} (corpus pinned: ${created.corpus?.[0]?.package}@${created.corpus?.[0]?.version})`,
     );
-    console.log("gate mode: advisory (run `repofit check --accept` to enable ratchet)");
+    console.log(
+      "gate mode: advisory (review scores, accept a baseline and set gate.mode to ratchet)",
+    );
     return 0;
   }
 
@@ -66,13 +81,38 @@ export async function check(opts: CheckOptions): Promise<number> {
     loadProjectConfig(opts.cwd),
     loadBaseline(opts.cwd),
   ]);
-  const config: ProjectConfig = projectConfig ?? DEFAULT_CONFIG;
+  const base = projectConfig ?? DEFAULT_CONFIG;
+  const config: ProjectConfig = opts.profile
+    ? { ...base, gate: { ...base.gate, profile: opts.profile } }
+    : base;
   const evidence = await gatherAll({
     cwd: opts.cwd,
-    judge: { noCache: opts.noCache, transport: opts.judgeTransport },
+    judge: { model: opts.model, noCache: opts.noCache, transport: opts.judgeTransport },
     toolchain: config.toolchain,
   });
-  const corpus = await loadCorpora({ packages: config.corpus?.map((c) => c.package) });
+  evidence.timingSamples = opts.timingSamples ?? 1;
+  if (opts.plan) {
+    const { commands, ...stack } = evidence.toolchain;
+    console.log(
+      JSON.stringify(
+        {
+          cwd: resolve(opts.cwd),
+          ...stack,
+          workspaces: workspaceSummary(evidence.size_stats, []),
+          commands: Object.fromEntries(
+            Object.entries(commands).map(([k, v]) => [
+              k,
+              v ? { ...v, argv: displayArgs(v.argv) } : null,
+            ]),
+          ),
+        },
+        null,
+        2,
+      ),
+    );
+    return 0;
+  }
+  const corpus = await loadCorpora({ pins: config.corpus });
   reportCorpusOverrides(corpus, opts.output);
   reportUnknownProbeReferences(corpus, config, opts, opts.output);
 
@@ -83,6 +123,8 @@ export async function check(opts: CheckOptions): Promise<number> {
   }
 
   const { includeTiers, includeProbes } = resolveInclude(opts.include, config, opts.probe);
+  if (opts.probe && probes[0] && !includeTiers.has(probes[0].tier))
+    throw new Error(`${opts.probe} requires --include ${probes[0].tier}`);
   const summary = await runProbesDetailed(probes, evidence, {
     waivers: config.waivers,
     includeTiers,
@@ -90,10 +132,22 @@ export async function check(opts: CheckOptions): Promise<number> {
   });
   const results = summary.results;
 
-  const dimensions = effectiveDimensions(corpus.dimensions, config);
+  for (const r of results) {
+    if (r.reading.kind === "error")
+      r.reading = { ...r.reading, error: redact(r.reading.error).slice(0, 600) };
+  }
+  const dimensions = effectiveDimensions(corpus.dimensions, config, corpus.probes);
+  const context = scanContext(results, dimensions, evidence.timingSamples);
+  const errors = results
+    .filter((r) => !r.advisory && r.reading.kind === "error")
+    .map((r) => r.probe.id);
   const aggregated = aggregate(results, dimensions);
 
   if (opts.accept) {
+    if (errors.length || aggregated.fitness === null)
+      throw new Error(
+        "Cannot accept incomplete evidence. Resolve probe errors and check tier selection.",
+      );
     const probeScores: Record<string, number | null> = {};
     for (const r of results) probeScores[r.probe.id] = r.score;
     const written = await writeAcceptedBaseline({
@@ -101,14 +155,76 @@ export async function check(opts: CheckOptions): Promise<number> {
       corpus,
       aggregated,
       probeScores,
+      context,
       allowDirty: opts.dirty,
     });
     console.log(`wrote ${BASELINE_FILENAME} (fitness: ${fmt(written.fitness)})`);
     return 0;
   }
 
-  const verdict = computeVerdict(aggregated, config, baseline);
+  const paired =
+    baseline && config.gate.mode === "ratchet"
+      ? compareScan(results, dimensions, context, baseline)
+      : null;
+  const verdict = computeVerdict(
+    paired?.current ?? aggregated,
+    config,
+    baseline && paired ? { ...baseline, dimensions: paired.comparison.before } : baseline,
+  );
   const drift = detectDrift(corpus, baseline);
+  drift.newProbes = drift.newProbes.filter((id) => Object.hasOwn(context, id));
+  const notices = (config.waivers ?? [])
+    .filter((w) => expired(w))
+    .map((w) => `Expired waiver ignored for ${w.probeId} at ${w.location}`);
+  const tracked = evidence.size_stats.trackedPaths?.length;
+  if (tracked !== undefined && tracked > evidence.size_stats.totalFiles)
+    notices.push(
+      `Inventory covers ${evidence.size_stats.totalFiles}/${tracked} tracked paths. Nonregular, unavailable or over-budget paths are omitted.`,
+    );
+  for (const mismatch of drift.corpusVersionMismatches)
+    notices.push(
+      `${mismatch.package} baseline ${mismatch.baseline}, installed ${mismatch.current}`,
+    );
+  if (paired) {
+    const { matched, added, lost, changed } = paired.comparison;
+    if (added.length || lost.length || changed.length || opts.probe)
+      notices.push(
+        `Ratchet compares ${matched.length} scored probes using current weights. Full scores include all active evidence.`,
+      );
+    if (added.length) notices.push(`New evidence excluded from ratchet — ${added.join(", ")}`);
+    if (lost.length && !opts.probe)
+      notices.push(`Baseline evidence absent or inactive — ${lost.join(", ")}`);
+    if (changed.length)
+      notices.push(`Changed probe, model, sample count or weights — ${changed.join(", ")}`);
+    if (!opts.probe && paired.current.fitness === null) {
+      verdict.pass = false;
+      verdict.reasons.push("No comparable scored evidence");
+    }
+  }
+  const executions = evidence.commands
+    .records?.()
+    .map((r) => displayExecution(r, opts.diagnostics));
+  const observations = new Map<string, Set<string>>();
+  for (const record of executions ?? []) {
+    const key = JSON.stringify([record.cwd, ...record.argv]);
+    const statuses = observations.get(key) ?? new Set<string>();
+    statuses.add(record.timedOut ? "timeout" : record.exitCode === 0 ? "pass" : "failed");
+    observations.set(key, statuses);
+  }
+  for (const [command, statuses] of observations) {
+    if (statuses.has("pass") && statuses.size > 1)
+      notices.push(
+        `Mixed outcomes for ${command}. Rerun the same command in isolation and inspect the failing attempt with --diagnostics.`,
+      );
+  }
+  if (errors.length) {
+    const message = `Incomplete evidence — ${errors.join(", ")}`;
+    if (verdict.mode === "advisory") notices.push(message);
+    else {
+      verdict.pass = false;
+      verdict.reasons.push(message);
+    }
+  }
   const output = opts.output ?? "human";
   const executedMs = summary.tierWallClockMs.executed;
   const cost = executedMs > 0 ? { executedMs } : undefined;
@@ -119,10 +235,25 @@ export async function check(opts: CheckOptions): Promise<number> {
     corpus,
     config: {
       gateMode: config.gate.mode,
-      ...(config.gate.include ? { include: config.gate.include } : {}),
+      profile: config.gate.profile ?? "default",
+      include: [...includeTiers, ...includeProbes],
     },
     aggregated,
     effectiveDimensions: dimensions,
+    workspaces: workspaceSummary(evidence.size_stats, results),
+    ...(executions?.length
+      ? {
+          runtime: {
+            platform: process.platform,
+            arch: process.arch,
+            node: process.version,
+            cache: "unknown",
+          },
+        }
+      : {}),
+    context,
+    notices,
+    ...(paired ? { comparison: paired.comparison } : {}),
     results,
     verdict,
     drift,
@@ -131,7 +262,7 @@ export async function check(opts: CheckOptions): Promise<number> {
       : null,
     cost,
     toolchain: { stacks: evidence.toolchain.stacks, primary: evidence.toolchain.primary },
-    ...(evidence.commands.records ? { executions: evidence.commands.records() } : {}),
+    ...(executions ? { executions } : {}),
   };
 
   if (opts.html) {
@@ -157,6 +288,7 @@ export async function check(opts: CheckOptions): Promise<number> {
   ]);
 
   if (output === "human") {
+    for (const notice of notices) console.log(notice);
     console.log(
       renderHuman({
         aggregated,

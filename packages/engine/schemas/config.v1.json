@@ -45,6 +45,10 @@
           "enum": ["ratchet", "absolute", "advisory"],
           "description": "ratchet = no regression vs baseline. absolute = per-dimension thresholds. advisory = report only."
         },
+        "profile": {
+          "enum": ["default", "core"],
+          "description": "Core keeps optional project conventions visible at zero weight unless explicitly weighted."
+        },
         "absoluteThreshold": {
           "type": "number",
           "description": "Used by gate.mode=absolute as a fallback for dimensions without their own threshold."
@@ -81,7 +85,8 @@
             "test": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
             "lint": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
             "typecheck": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-            "format": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+            "format": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "secrets": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
           }
         }
       }

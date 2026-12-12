@@ -57,6 +57,8 @@ type SarifLog = {
   ];
 };
 
+import { needsFix } from "./status.js";
+
 const REPOFIT_URL = "https://github.com/esbenwiberg/repofit";
 
 export function renderSarif(input: ReportInput): string {
@@ -69,6 +71,7 @@ export function buildSarif(input: ReportInput): SarifLog {
   const results: SarifResult[] = [];
 
   for (const r of input.results) {
+    if (r.advisory) continue;
     const findings = findingsForResult(r);
     if (findings.length === 0) continue;
 
@@ -157,11 +160,11 @@ function findingsForResult(r: ProbeResult): Finding[] {
     }
 
     case "predicate": {
-      if (reading.value) return [];
+      if (!needsFix(r)) return [];
       return [
         {
           level: "warning",
-          message: rootMessage(probeId, "predicate failed", remediation),
+          message: rootMessage(probeId, reading.detail ?? "predicate failed", remediation),
           location: { path: "." },
         },
       ];

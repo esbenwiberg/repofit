@@ -126,6 +126,8 @@ export default defineProbe({
       }
     }
 
+    if (ev.size_stats.source === "none" && !ev.node_package.present)
+      return { kind: "na", reason: "no project inventory" };
     const allPaths = ev.size_stats.files.map((f) => f.path);
 
     const csproj = allPaths.filter((p) => /\.csproj$/i.test(p));
@@ -176,6 +178,15 @@ export default defineProbe({
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "no-inventory",
+      evidence: {
+        files: [],
+        node_package: { present: false },
+        size_stats: { source: "none", files: [] },
+      },
+      expect: { reading: { kind: "na", reason: "no project inventory" }, score: null },
+    },
     {
       name: "depcruiser-config",
       evidence: {

@@ -1,35 +1,55 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
-import { LATENCY_BANDS } from "./_shared/latency-bands.js";
+import { LATENCY_BANDS, timing } from "./_shared/latency-bands.js";
 
 export default defineProbe({
   id: "latency.typecheck",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "latency", weight: 1 }],
   tier: "executed",
   evidence: ["toolchain", "commands"],
 
-  rationale: `
-    Typecheck wall-clock — runs the typecheck command for the primary
-    stack (Node typecheck script or \`tsc --noEmit\`, Python
-    \`mypy .\`). N/A on stacks where typecheck is baked into build
-    (.NET, Go) or no type-checker is configured.
-  `,
+  rationale:
+    "Measure one successful typecheck command after a warm-up attempt in this checkout. Startup, machine load and cache state can change the result. Inspect both attempts and repeat before drawing conclusions.",
 
   remediation:
-    "Speed up typecheck: TS project references with incremental builds, narrow `include`/`exclude`, `skipLibCheck`. For mypy: enable the cache, narrow `files`, use `--install-types --non-interactive` to avoid prompts.",
+    "Repeat type checking on the same machine with comparable caches. Profile slow projects and duplicate dependencies before trying incremental builds or smaller project references. Compare diagnostics and timings after each change.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.typecheck;
-    if (!cmd) return { kind: "na", reason: "no typecheck command for the primary stack" };
-    const run = await ev.commands.run({ argv: cmd.argv, warmup: 1, timeoutMs: 300_000 });
-    if (run.timedOut) return { kind: "na", reason: "typecheck timed out" };
-    if (run.exitCode !== 0) return { kind: "na", reason: `typecheck exited ${run.exitCode}` };
-    return { kind: "magnitude", value: run.durationMs, unit: "ms" };
+    if (!cmd)
+      return {
+        kind: "na",
+        reason:
+          ev.toolchain.commandNotes?.typecheck ?? "no typecheck command for the primary stack",
+      };
+    return timing(ev, "typecheck", cmd.argv, 300000);
   },
 
   score: { kind: "magnitude", direction: "negative", bands: LATENCY_BANDS },
 
   fixtures: [
+    {
+      name: "unavailable-checker",
+      evidence: {
+        toolchain: { commands: { typecheck: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: false }],
+      },
+      expect: {
+        reading: {
+          kind: "error",
+          error: "typecheck command could not start or ended without an exit code",
+        },
+        score: null,
+      },
+    },
+    {
+      name: "slow-checker",
+      evidence: {
+        toolchain: { commands: { typecheck: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: 0, durationMs: 180000 }],
+      },
+      expect: { reading: { kind: "magnitude", value: 180000, unit: "ms" }, score: 20 },
+    },
     {
       name: "no-typecheck-command",
       evidence: { toolchain: { primary: null } },
@@ -60,9 +80,11 @@ export default defineProbe({
         toolchain: {
           stacks: ["node"],
           primary: "node",
-          commands: { typecheck: { source: "node", argv: ["npx", "tsc", "--noEmit"] } },
+          commands: { typecheck: { source: "node", argv: ["node_modules/.bin/tsc", "--noEmit"] } },
         },
-        commands: [{ argv: ["npx", "tsc", "--noEmit"], exitCode: 0, durationMs: 11_000 }],
+        commands: [
+          { argv: ["node_modules/.bin/tsc", "--noEmit"], exitCode: 0, durationMs: 11_000 },
+        ],
       },
       expect: { reading: { kind: "magnitude", value: 11_000, unit: "ms" }, score: 80 },
     },

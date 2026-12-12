@@ -1,57 +1,51 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { configuredStep, workflowFixture } from "./_shared/workflows.js";
 
 const LINT_COMMAND_HINTS = [
-  /\bnpm\s+(?:run\s+)?lint\b/,
-  /\byarn\s+lint\b/,
-  /\bpnpm\s+(?:run\s+)?lint\b/,
-  /\bbiome\s+(?:check|lint)\b/i,
-  /\beslint\b/,
-  /\boxlint\b/,
-  /\bruff\s+check\b/i,
-  /\bflake8\b/,
-  /\bpylint\b/,
-  /\bgolangci-lint\b/,
-  /\bgo\s+vet\b/,
-  /\bcargo\s+clippy\b/,
-  /\bmvn\s+checkstyle:check\b/,
-  /\bgradle\s+(?:check|checkstyle)\b/,
-  /\brubocop\b/i,
-  /\bstandardrb\b/i,
+  /^(?:npm|bun)\s+(?:run\s+)?lint\b/,
+  /^yarn\s+(?:run\s+)?lint\b/,
+  /^pnpm\s+(?:run\s+)?lint\b/,
+  /^biome\s+(?:check|lint)\b/i,
+  /^eslint\b/,
+  /^oxlint\b/,
+  /^ruff\s+check\b/i,
+  /^flake8\b/,
+  /^pylint\b/,
+  /^golangci-lint\b/,
+  /^go\s+vet\b/,
+  /^cargo\s+clippy\b/,
+  /^mvn\s+checkstyle:check\b/,
+  /^gradle\s+(?:check|checkstyle)\b/,
+  /^rubocop\b/i,
+  /^standardrb\b/i,
 ];
 
 export default defineProbe({
   id: "ci.runs-lint",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "derived",
-  evidence: ["ci_workflows"],
+  evidence: ["ci_workflows", "size_stats"],
 
   rationale: `
-    A configured linter only helps an agent if CI actually runs it.
-    Local hooks are bypassable; CI is the one gate that always fires.
-    This probe looks for a recognisable lint command inside any GitHub
-    Actions workflow. Non-GitHub CI is out of scope until we add
-    adapters for those platforms.
+    Looks for a configured lint command in GitHub Actions jobs triggered by a push, pull request or merge group. Ignores comments, disabled steps and allowed failures. Branch filters and runtime conditions may still prevent a run. Requiring a check before merging is a separate setting.
   `,
 
   remediation:
-    "Add a lint step to your CI workflow. GitHub Actions: a `run: npm run lint` (or `biome check .`, `ruff check`, `golangci-lint run`, `cargo clippy`, `rubocop`) step in `.github/workflows/ci.yml`. Pair with `lint.configured` — a linter that's defined but never run on every push isn't a gate.",
+    "Add a lint step to the job that verifies your changes, for example `run: npm run lint` in a Node project. Verify that a failing step blocks the job. If another provider owns this check, review its run directly.",
 
   async detect(ev) {
-    if (!ev.ci_workflows.present) {
-      return { kind: "predicate", value: false };
-    }
-    for (const wf of ev.ci_workflows.workflows) {
-      if (LINT_COMMAND_HINTS.some((p) => p.test(wf.raw))) {
-        return { kind: "predicate", value: true };
-      }
-    }
-    return { kind: "predicate", value: false };
+    return configuredStep(ev, LINT_COMMAND_HINTS, [], true);
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "other-provider",
+      evidence: { size_stats: { files: [{ path: ".gitlab-ci.yml" }] } },
+      expect: { reading: { kind: "na", reason: "cannot inspect GitLab CI steps" }, score: null },
+    },
     {
       name: "no-workflows",
       evidence: { ci_workflows: { present: false, workflows: [] } },
@@ -62,27 +56,47 @@ export default defineProbe({
       evidence: {
         ci_workflows: {
           present: true,
-          workflows: [{ path: ".github/workflows/ci.yml", raw: "run: npx biome check ." }],
+          workflows: [
+            { path: ".github/workflows/ci.yml", raw: workflowFixture("run: npx biome check .") },
+          ],
         },
       },
-      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+      expect: {
+        reading: {
+          kind: "predicate",
+          value: true,
+          detail: ".github/workflows/ci.yml · verify · step 1 (push)",
+        },
+        score: 100,
+      },
     },
     {
       name: "workflow-runs-npm-lint",
       evidence: {
         ci_workflows: {
           present: true,
-          workflows: [{ path: ".github/workflows/ci.yml", raw: "run: npm run lint" }],
+          workflows: [
+            { path: ".github/workflows/ci.yml", raw: workflowFixture("run: npm run lint") },
+          ],
         },
       },
-      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+      expect: {
+        reading: {
+          kind: "predicate",
+          value: true,
+          detail: ".github/workflows/ci.yml · verify · step 1 (push)",
+        },
+        score: 100,
+      },
     },
     {
       name: "workflow-no-lint",
       evidence: {
         ci_workflows: {
           present: true,
-          workflows: [{ path: ".github/workflows/test.yml", raw: "run: npm test" }],
+          workflows: [
+            { path: ".github/workflows/test.yml", raw: workflowFixture("run: npm test") },
+          ],
         },
       },
       expect: { reading: { kind: "predicate", value: false }, score: 0 },

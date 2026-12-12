@@ -1,13 +1,8 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { discoverTests, testExcerpts } from "./_shared/test-discovery.js";
+import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "1.0.0";
-const MAX_TEST_FILES = 6;
-const MAX_CHARS_PER_TEST = 2_500;
-const MAX_INPUT_CHARS = 18_000;
-
-const TEST_FILE = /(?:\.test\.|\.spec\.|__tests__|^tests?\/|^e2e\/)/i;
-const SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|cs|go|rs|java|kt)$/i;
-const SKIP_DIRS = /(?:^|\/)(?:node_modules|dist|build|coverage|\.next|\.nuxt|out|target|bin|obj)\//;
+const PROBE_VERSION = "1.1.0";
 
 const RUBRIC = {
   task: "Judge whether test failures in this repository would be actionable for a coding agent trying to fix a regression.",
@@ -53,36 +48,18 @@ export default defineProbe({
     "Name tests after the scenario and expected behavior, assert concrete expected/actual values, keep failures localized, and make setup explicit. Prefer `throws /message/`, table cases with named cases, and narrow snapshots over giant opaque failures.",
 
   async detect(ev) {
-    const testPaths = ev.size_stats.files
-      .map((f) => f.path)
-      .filter((p) => SOURCE_FILE.test(p) && TEST_FILE.test(p) && !SKIP_DIRS.test(`/${p}`))
-      .sort();
+    const testPaths = discoverTests(ev.size_stats.files);
 
     if (testPaths.length === 0) {
       return { kind: "na", reason: "no test files detected" };
     }
 
-    const sampled: { path: string; text: string }[] = [];
-    let totalChars = 0;
-    for (const p of testPaths) {
-      if (sampled.length >= MAX_TEST_FILES) break;
-      const text = await ev.files.readText(p);
-      if (!text) continue;
-      const slice = text.slice(0, MAX_CHARS_PER_TEST);
-      sampled.push({ path: p, text: slice });
-      totalChars += slice.length;
-      if (totalChars >= MAX_INPUT_CHARS) break;
-    }
-
-    if (sampled.length === 0) {
-      return { kind: "na", reason: "test files declared but unreadable" };
-    }
-
-    const input = sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n");
+    const sample = await testExcerpts(ev.files, testPaths);
+    if (!sample) return { kind: "na", reason: "test files declared but unreadable" };
     const result = await ev.judge.score({
       probeId: "tests.failure-actionability",
       probeVersion: PROBE_VERSION,
-      input,
+      input: sample.input,
       rubric: RUBRIC,
     });
 
@@ -90,7 +67,7 @@ export default defineProbe({
       kind: "judge",
       score: result.score,
       perCriterion: result.perCriterion,
-      rationale: result.rationale,
+      rationale: `${sample.coverage}. ${result.rationale}`,
       model: result.model,
     };
   },
@@ -98,6 +75,11 @@ export default defineProbe({
   score: { kind: "judge" },
 
   fixtures: [
+    weakEvidence(
+      { "pkg/test_cache.py": "def test_it():\n  assert run_everything()" },
+      "Sampled 1 of 1 test file",
+      "The scenario and expected state are unclear.",
+    ),
     {
       name: "no-tests",
       evidence: {
@@ -145,7 +127,8 @@ export default defineProbe({
             "localized-failures": 80,
             "reproducible-setup": 80,
           },
-          rationale: "The test name, setup, and expected value identify the broken contract.",
+          rationale:
+            "Sampled 1 of 1 test file. The test name, setup, and expected value identify the broken contract.",
           model: "fixture",
         },
         score: 80,

@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { comments } from "../src/cli/comments.js";
-import { applyCommentEdits, inspectComments } from "../src/evidence/structural/comments.js";
+import {
+  applyCommentEdits,
+  type CommentFinding,
+  inspectComments,
+} from "../src/evidence/structural/comments.js";
 import { exec } from "../src/util/exec.js";
 
 describe("no-comments parser and edits", () => {
@@ -270,6 +274,19 @@ describe("repofit comments in a Git worktree", () => {
   });
   afterEach(async () => {
     await rm(cwd, { force: true, recursive: true });
+  });
+
+  it("focused mode preserves explanatory headings while surfacing exact edits", async () => {
+    await put("example.cjs", "/** Configuration overview */\nmodule.exports = {};\n// ---\n");
+    const strict = await comments({ cwd, json: true });
+    expect(JSON.parse(strict.stdout).findings.map((f: CommentFinding) => f.fix.strategy)).toEqual([
+      "record-rationale",
+      "delete-redundant",
+    ]);
+    const focused = await comments({ cwd, json: true, focused: true, write: true });
+    expect(focused.exitCode).toBe(0);
+    expect(await readFile(join(cwd, "example.cjs"), "utf8")).toContain("Configuration overview");
+    expect(JSON.parse(focused.stdout).findings).toHaveLength(1);
   });
 
   it("fails a read-only scan and offers one fix per comment", async () => {

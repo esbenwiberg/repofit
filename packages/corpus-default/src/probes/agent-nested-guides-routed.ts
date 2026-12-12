@@ -7,11 +7,12 @@ import {
   resolvePathReference,
   targetPath,
 } from "./_shared/agent-references.js";
-import { basename, canonicalRoot, dirname, isPointer, trackedTree } from "./_shared/agent-tree.js";
+import { canonicalRoot, isPointer, trackedTree } from "./_shared/agent-tree.js";
 import { compileGlob } from "./_shared/glob.js";
+import { basename, dirname } from "./_shared/repo-path.js";
 
 /** Scoped guides proper; per-topic rule files have their own path triggers. */
-const NESTED_BASENAMES = new Set(["AGENTS.md", "CLAUDE.md", "GEMINI.md"]);
+const NESTED_BASENAMES = new Set(["AGENTS.override.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"]);
 /** A backticked scope pattern in a routing table, such as packages/star/AGENTS.md or apps/star-star. */
 const GLOB_TOKEN_RE = /`([A-Za-z0-9_.@/{},*?-]*\*[A-Za-z0-9_.@/{},*?-]*)`/g;
 
@@ -30,7 +31,7 @@ function scopeGlobs(text: string): string[] {
 
 export default defineProbe({
   id: "agent.nested-guides-routed",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["agent_config", "files", "size_stats"],
@@ -52,12 +53,18 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add a nested-guides table to the root: one row per scoped `AGENTS.md`, named by path (`packages/engine/AGENTS.md`), by directory, or by a scope glob (`packages/*/AGENTS.md`), with one line on what each covers. State once that the closer file wins.",
+    "Tell contributors to check the nearest scoped guide. Link directly to relevant paths or use a pattern such as `packages/*/AGENTS.md`. Confirm how the intended client resolves scope.",
 
   async detect(ev) {
     const guides = new Map<string, string[]>();
     for (const file of ev.agent_config.instructionFiles) {
-      if (file.depth === 0 || file.link || !NESTED_BASENAMES.has(basename(file.path))) continue;
+      if (
+        file.depth === 0 ||
+        file.path.startsWith(".claude/") ||
+        file.link ||
+        !NESTED_BASENAMES.has(basename(file.path))
+      )
+        continue;
       const text = await ev.files.readText(file.path);
       if (text === undefined || isPointer(text)) continue;
       const dir = dirname(file.path);
@@ -71,6 +78,19 @@ export default defineProbe({
     const rootDir = dirname(root.file.path);
 
     const named = new Set<string>();
+    for (const [dir, paths] of guides) {
+      if (
+        root.text
+          .split("\n")
+          .some(
+            (line) =>
+              /\b(?:read|check|follow)\b/i.test(line) &&
+              /\b(?:nested|nearest|closer|directory|scoped)\b/i.test(line) &&
+              paths.some((path) => line.includes(basename(path))),
+          )
+      )
+        named.add(dir);
+    }
     for (const ref of extractReferences(root.text)) {
       if (ref.negated || ref.kind === "skill" || isTemplate(ref.target)) continue;
       const { resolution, path } = resolvePathReference(ref.target, rootDir, tree);
@@ -109,6 +129,16 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "general-routing-instruction",
+      evidence: agentFixture({
+        files: {
+          "AGENTS.md": "Read nested AGENTS.md files before editing.",
+          "web/AGENTS.md": "Run npm test.",
+        },
+      }),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
     {
       name: "root-only",
       evidence: agentFixture({

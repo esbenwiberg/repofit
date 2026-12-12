@@ -2,10 +2,10 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
 export default defineProbe({
   id: "types.configured",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "static",
-  evidence: ["toolchain"],
+  evidence: ["toolchain", "files", "node_package"],
 
   rationale: `
     Type checking is a fast, structural feedback loop — an agent that can
@@ -17,15 +17,24 @@ export default defineProbe({
   `,
 
   remediation:
-    'Add a typecheck loop for your stack. Node/TS: `npm install -D typescript`, add `tsconfig.json` with `"strict": true`, and `"typecheck": "tsc --noEmit"` in scripts. Python: add `[tool.mypy]` (or pyright) to `pyproject.toml`. .NET and Go enforce types during build — make sure `build.configured` passes.',
+    "Use the package's existing toolchain. TypeScript projects can declare TypeScript and a strict tsconfig.json with a tsc --noEmit script. Python projects can configure mypy or pyright. Go and .NET check types at build time. Set toolchain.commands.typecheck for a custom checker.",
 
   async detect(ev) {
     const tc = ev.toolchain;
+    if (!tc.primary && !tc.commands.typecheck)
+      return { kind: "na", reason: "no supported primary stack or explicit typecheck command" };
     // dotnet and go bake typechecking into `dotnet build` / `go build`.
     if (tc.primary === "dotnet" || tc.primary === "go") {
       return { kind: "predicate", value: true };
     }
     // node and python need an explicit type-checker.
+    if (
+      tc.primary === "node" &&
+      ev.files.has("tsconfig.json") &&
+      (ev.node_package.dependencies.typescript || ev.node_package.devDependencies.typescript)
+    ) {
+      return { kind: "predicate", value: true };
+    }
     if (tc.commands.typecheck) {
       return { kind: "predicate", value: true };
     }
@@ -35,6 +44,15 @@ export default defineProbe({
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "typescript-declared-before-install",
+      evidence: {
+        toolchain: { primary: "node" },
+        files: ["tsconfig.json"],
+        node_package: { present: true, devDependencies: { typescript: "^5" } },
+      },
+      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+    },
     {
       name: "node-with-typecheck-command",
       evidence: {
@@ -75,9 +93,22 @@ export default defineProbe({
       expect: { reading: { kind: "predicate", value: true }, score: 100 },
     },
     {
+      name: "explicit-typecheck-without-detected-stack",
+      evidence: {
+        toolchain: {
+          primary: null,
+          commands: { typecheck: { source: "explicit", argv: ["checker"] } },
+        },
+      },
+      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+    },
+    {
       name: "no-stack",
       evidence: { toolchain: { primary: null } },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: {
+        reading: { kind: "na", reason: "no supported primary stack or explicit typecheck command" },
+        score: null,
+      },
     },
   ],
 });

@@ -18,14 +18,15 @@ export const ciWorkflowsSubsystem = {
     }
 
     const workflows: CiWorkflow[] = [];
-    for (const name of entries) {
+    for (const name of entries.sort()) {
       if (!/\.ya?ml$/i.test(name)) continue;
-      const path = join(WORKFLOWS_DIR, name);
+      const path = `${WORKFLOWS_DIR}/${name}`;
       let raw: string;
       try {
         raw = await readFile(join(ctx.cwd, path), "utf8");
       } catch {
-        continue;
+        // Keep unreadable workflow paths visible as unresolved evidence.
+        raw = "";
       }
       workflows.push({ path, raw });
     }

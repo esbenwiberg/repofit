@@ -4,6 +4,8 @@ export { defineDimension } from "./define-dimension.js";
 export { defineFixer } from "./define-fixer.js";
 export { defineProbe } from "./define-probe.js";
 export { defineReporter } from "./define-reporter.js";
+export { relativeImports, testCode } from "./imports.js";
+export { inspectTestCommand } from "./script-inspection.js";
 export type {
   AgentConfigEvidence,
   Band,

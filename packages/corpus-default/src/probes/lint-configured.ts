@@ -55,10 +55,10 @@ async function anyMatchInFiles(
 
 export default defineProbe({
   id: "lint.configured",
-  version: "1.1.0",
+  version: "1.2.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "static",
-  evidence: ["node_package", "files", "size_stats"],
+  evidence: ["toolchain", "node_package", "files", "size_stats"],
 
   rationale: `
     A configured linter gives the agent a fast, deterministic check that
@@ -76,9 +76,11 @@ export default defineProbe({
     "Add a linter: `@biomejs/biome` or `eslint` (Node), `ruff` / `flake8` / `mypy` (Python), `checkstyle` / `spotbugs` in pom.xml (Java), `StyleCop.Analyzers` in .csproj (.NET), or `rubocop` (Ruby). Go and Rust ship with `go vet` / `cargo clippy`.",
 
   async detect(ev) {
+    if (ev.toolchain.commands.lint?.source === "explicit")
+      return { kind: "predicate", value: true };
     if (ev.node_package.present) {
       const hasLinterDep = NODE_LINTERS.some((l) => l in ev.node_package.devDependencies);
-      const hasLintScript = typeof ev.node_package.scripts.lint === "string";
+      const hasLintScript = !!ev.node_package.scripts.lint?.trim();
       if (hasLinterDep || hasLintScript) return { kind: "predicate", value: true };
     }
 

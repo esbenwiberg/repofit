@@ -37,6 +37,7 @@ export function buildAgentConfigEvidence(tree: AgentConfigTree): AgentConfigEvid
     source: "git-ls-files",
   });
   const guidance = rootGuidance(tree, evidence);
+  guidance.push(...evidence.guidance.filter((f) => !guidance.some((g) => g.path === f.path)));
   const present = new Set(guidance.map((g) => g.path));
   return { ...evidence, guidance, has: (p) => present.has(p) };
 }

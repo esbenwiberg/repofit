@@ -1,33 +1,29 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { commandSignals } from "./_shared/command-signals.js";
 
-const PROBE_VERSION = "2.0.0";
+const PROBE_VERSION = "2.1.0";
 const MAX_INPUT_CHARS = 6_000;
 
 const RUBRIC = {
-  task: "Judge whether the toolchain configured in this repo would produce error messages that help a coding agent fix problems — not just say 'something broke'.",
+  task: "Infer diagnostic quality from configuration only. No failures were run. State what remains unknown and propose one way to verify a failing case.",
   criteria: [
     {
       id: "tool-clarity",
       description:
-        "Are the configured tools known to emit clear, located diagnostics — file:line:col plus a message that names the rule/type/assertion that failed? Biome, ESLint, TSC strict, Vitest, Pytest, and rustc score high; opaque homegrown shell scripts, build steps that just print 'failed', or tools run with --silent score low.",
+        "Are the configured tools likely to preserve a rule or assertion, a location and a specific failure? Tool choice alone cannot confirm output quality.",
     },
     {
       id: "output-discipline",
       description:
-        "Do the scripts surface or hide diagnostic output? Flags like --silent / --quiet / 2>/dev/null hide useful errors. Parallel runners (npm-run-all -p, concurrently) interleave output so the agent can't tell which tool failed. Sequential runs with output preserved score higher.",
+        "Do scripts appear to discard diagnostics or obscure the failed command? Distinguish quiet package-manager logs from suppressed tool errors. Labeled parallel output is acceptable.",
     },
     {
       id: "feedback-loop-coverage",
       description:
-        "Are all the standard feedback loops wired up — typecheck, lint, test, build — so a failure has somewhere to surface? A repo with no test script means broken behaviour goes undetected; a repo with no typecheck means type errors only surface at runtime. Missing loops cost points.",
+        "Can an agent identify and rerun the relevant failing step? Consider the actual stack. Ignore checks that are unnecessary for this project.",
     },
   ],
 } as const;
-
-function shortString(s: unknown): string {
-  if (typeof s !== "string") return "—";
-  return s.length > 200 ? `${s.slice(0, 200)}…` : s;
-}
 
 export default defineProbe({
   id: "errors.actionability",
@@ -44,21 +40,17 @@ export default defineProbe({
     "judge",
   ],
 
-  rationale: `
-    When an agent makes a change and a script fails, the error message is
-    the only signal it has to act on. Tools that emit clear file:line
-    diagnostics (Biome, TSC strict, Vitest, pytest, mypy, ruff, dotnet, go)
-    let the agent self-correct; tools run with --silent or homegrown shell
-    scripts that just exit 1 leave the agent guessing. This probe asks an LLM
-    to judge the toolchain — which tools are configured, how they're scripted,
-    and whether common feedback loops are present — for diagnostic quality.
-  `,
-
+  rationale:
+    "Infer whether configured checks are likely to explain failures. Actual failure output can differ from configuration.",
   remediation:
-    "Use tools that emit file:line:col diagnostics (TSC strict, Biome, ESLint, Vitest, Pytest, rustc). Remove `--silent` / `--quiet` / `2>/dev/null` from scripts. Avoid parallel runners that interleave output during failure investigation. Wire up the full feedback loop: typecheck, lint, test, build — each with a clear script name.",
+    "In a disposable checkout, introduce one known failing assertion and run the relevant command. Verify a nonzero exit, location, expected and actual behavior, and a focused rerun command. Preserve those diagnostics in CI.",
 
   async detect(ev) {
-    if (!ev.toolchain.primary && !ev.node_package.present) {
+    if (
+      !ev.toolchain.primary &&
+      !ev.node_package.present &&
+      !Object.entries(ev.toolchain.commands).some(([phase, cmd]) => phase !== "secrets" && cmd)
+    ) {
       return { kind: "na", reason: "no supported stack or package.json scripts" };
     }
 
@@ -99,9 +91,9 @@ export default defineProbe({
     lines.push("", "# resolved toolchain commands", "");
     let commandCount = 0;
     for (const [phase, cmd] of Object.entries(ev.toolchain.commands)) {
-      if (!cmd) continue;
+      if (!cmd || phase === "secrets") continue;
       commandCount += 1;
-      lines.push(`${phase}: ${cmd.argv.join(" ")} (${cmd.source})`);
+      lines.push(`${phase}: ${commandSignals(cmd.argv.join(" "))} (${cmd.source})`);
     }
 
     const scripts = ev.node_package.scripts;
@@ -114,7 +106,7 @@ export default defineProbe({
     }
     for (const [name, body] of Object.entries(scripts)) {
       commandCount += 1;
-      lines.push(`${name}: ${shortString(body)}`);
+      lines.push(`${name}: ${commandSignals(body)}`);
     }
 
     if (commandCount === 0) {
@@ -159,7 +151,7 @@ export default defineProbe({
       kind: "judge",
       score: result.score,
       perCriterion: result.perCriterion,
-      rationale: result.rationale,
+      rationale: `Inferred from configuration. ${result.rationale}`,
       model: result.model,
     };
   },
@@ -221,7 +213,8 @@ export default defineProbe({
             "output-discipline": 80,
             "feedback-loop-coverage": 80,
           },
-          rationale: "TSC, Biome, Vitest — all known for clear diagnostics; full loop covered.",
+          rationale:
+            "Inferred from configuration. TSC, Biome, Vitest — all known for clear diagnostics; full loop covered.",
           model: "fixture",
         },
         score: 80,
@@ -271,7 +264,8 @@ export default defineProbe({
             "output-discipline": 80,
             "feedback-loop-coverage": 80,
           },
-          rationale: "Pytest, Ruff, mypy, and python -m build provide clear diagnostics.",
+          rationale:
+            "Inferred from configuration. Pytest, Ruff, mypy, and python -m build provide clear diagnostics.",
           model: "fixture",
         },
         score: 80,
@@ -305,7 +299,8 @@ export default defineProbe({
             "output-discipline": 20,
             "feedback-loop-coverage": 20,
           },
-          rationale: "Homegrown script, output silenced, no real tests.",
+          rationale:
+            "Inferred from configuration. Homegrown script, output silenced, no real tests.",
           model: "fixture",
         },
         score: 20,

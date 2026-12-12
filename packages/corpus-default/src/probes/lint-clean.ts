@@ -1,8 +1,9 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { incompleteCheck } from "./_shared/command-outcome.js";
 
 export default defineProbe({
   id: "lint.clean",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [
     { id: "feedback", weight: 1 },
     { id: "consistency", weight: 0.5 },
@@ -19,7 +20,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Run the lint command for your stack and fix or autofix every warning until it exits clean. Add a pre-commit hook or CI gate so the tree stays green. A linter that's configured but ignored is worse than no linter — it trains everyone to ignore warnings.",
+    "Reproduce the first reported rule and location. Fix the issue or document a narrow exception, then rerun the check without write flags.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.lint;
@@ -27,17 +28,33 @@ export default defineProbe({
       return {
         kind: "na",
         reason:
-          "no lint command — declare commands.lint in repofit.config.json, or configure a lint tool for your stack (e.g. ruff, golangci-lint, npm run lint)",
+          ev.toolchain.commandNotes?.lint ??
+          "no lint command — declare toolchain.commands.lint in repofit.config.json, or configure a lint tool for your stack (e.g. ruff, golangci-lint, npm run lint)",
       };
     }
-    const run = await ev.commands.run({ argv: cmd.argv, timeoutMs: 300_000 });
-    if (run.timedOut) return { kind: "na", reason: "lint command timed out" };
-    return { kind: "predicate", value: run.exitCode === 0 };
+    const run = await ev.commands.run({
+      argv: cmd.argv,
+      killProcessGroup: true,
+      timeoutMs: 300_000,
+    });
+    const failure = incompleteCheck("lint", run);
+    if (failure) return failure;
+    return run.exitCode === 0
+      ? { kind: "predicate", value: true }
+      : { kind: "predicate", value: false, detail: `lint exited ${run.exitCode}` };
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "command-timed-out",
+      evidence: {
+        toolchain: { commands: { lint: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: true }],
+      },
+      expect: { reading: { kind: "error", error: "lint command timed out" }, score: null },
+    },
     {
       name: "no-lint-command",
       evidence: { toolchain: { primary: null } },
@@ -45,7 +62,7 @@ export default defineProbe({
         reading: {
           kind: "na",
           reason:
-            "no lint command — declare commands.lint in repofit.config.json, or configure a lint tool for your stack (e.g. ruff, golangci-lint, npm run lint)",
+            "no lint command — declare toolchain.commands.lint in repofit.config.json, or configure a lint tool for your stack (e.g. ruff, golangci-lint, npm run lint)",
         },
         score: null,
       },
@@ -76,7 +93,7 @@ export default defineProbe({
         },
         commands: [{ argv: ["npm", "run", "lint", "--silent"], exitCode: 1, durationMs: 500 }],
       },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: { reading: { kind: "predicate", value: false, detail: "lint exited 1" }, score: 0 },
     },
     {
       name: "python-ruff-clean",
@@ -110,7 +127,7 @@ export default defineProbe({
           },
         ],
       },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: { reading: { kind: "predicate", value: false, detail: "lint exited 2" }, score: 0 },
     },
   ],
 });

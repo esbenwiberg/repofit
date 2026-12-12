@@ -1,28 +1,31 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { sampleSize } from "./_shared/sampling.js";
+import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "2.0.0";
+const PROBE_VERSION = "2.2.0";
 const MAX_SOURCE_FILES = 30;
-const MAX_TEST_FILES = 30;
+const MAX_TEST_FILES = 15;
 const MAX_INPUT_CHARS = 12_000;
 
-const TEST_FILE =
-  /(?:\.test\.|\.spec\.|__tests__|^tests?\/|(?:^|\/)test_[^/]+\.py$|(?:^|\/)[^/]+_test\.go$|(?:^|\/)[^/]+Tests?\.cs$)/i;
-const SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|cs|go)$/i;
-const SKIP_DIRS =
-  /(?:^|\/)(?:node_modules|dist|build|coverage|\.next|\.nuxt|out|\.venv|venv|__pycache__|bin|obj)\//;
+import {
+  isProjectSource,
+  isTestFile,
+  spreadPaths,
+  testEvidenceLines,
+} from "./_shared/test-discovery.js";
 
 const RUBRIC = {
-  task: "Judge whether the test suite meaningfully covers this project's public surface — the exported/public functions, classes, types, and packages an agent would likely modify — based on what tests import or reference.",
+  task: "Assess only the sampled public interfaces and behavioral test evidence. Omitted symbols or references do not establish gaps in the full suite.",
   criteria: [
     {
       id: "surface-named",
       description:
-        "Do the project's public symbols (JS/TS exports, Python top-level public defs/classes, Go exported identifiers, .NET public types/members) appear by name in test imports or references? Tests that only run main entry points without reference to specific public symbols score low.",
+        "Do tests verify externally visible contracts? Accept named APIs, CLI output and exit status, HTTP behavior and integration tests. An import alone is weak evidence.",
     },
     {
       id: "breadth",
       description:
-        "Is there breadth — most major subsystems have at least one test file mentioning them — or is testing concentrated in one or two areas with the rest untested? Big gaps in coverage of the public surface are worth fewer points.",
+        "Which sampled interfaces have visible assertions? Describe uncertainty about unobserved packages and omitted excerpts.",
     },
     {
       id: "discoverability",
@@ -41,7 +44,7 @@ function extract(text: string, pattern: RegExp): string[] {
 }
 
 function extractPublicSurface(path: string, text: string): string[] {
-  if (/\.(?:ts|tsx|js|jsx|mjs|cjs)$/i.test(path)) {
+  if (/\.(?:[cm]?[jt]sx?)$/i.test(path)) {
     return [
       ...extract(
         text,
@@ -64,7 +67,7 @@ function extractPublicSurface(path: string, text: string): string[] {
       ...extract(text, /^const\s+[A-Z]\w*\b/),
     ];
   }
-  if (/\.cs$/i.test(path)) {
+  if (/\.(?:cs|java|kt)$/i.test(path)) {
     return [
       ...extract(
         text,
@@ -76,11 +79,13 @@ function extractPublicSurface(path: string, text: string): string[] {
       ),
     ];
   }
+  if (/\.rs$/i.test(path)) return extract(text, /^\s*pub\s+/);
+  if (/\.rb$/i.test(path)) return extract(text, /^\s*(?:class|def|module)\s+/);
   return [];
 }
 
 function extractTestReferences(path: string, text: string): string[] {
-  if (/\.(?:ts|tsx|js|jsx|mjs|cjs)$/i.test(path)) {
+  if (/\.(?:[cm]?[jt]sx?)$/i.test(path)) {
     return extract(text, /^\s*import\s.+?from\s+["'][^"']+["']/);
   }
   if (/\.py$/i.test(path)) {
@@ -95,7 +100,7 @@ function extractTestReferences(path: string, text: string): string[] {
       ...extract(text, /^\s*(?:\w+\s+)?".+"$/),
     ];
   }
-  if (/\.cs$/i.test(path)) {
+  if (/\.(?:cs|java|kt)$/i.test(path)) {
     return extract(text, /^\s*using\s+[\w.]+;/);
   }
   return [];
@@ -108,29 +113,15 @@ export default defineProbe({
   tier: "reasoned",
   evidence: ["files", "size_stats", "judge"],
 
-  rationale: `
-    Coverage % tells you which lines run, not whether the public surface is
-    meaningfully tested. A repo can have 90% line coverage with one
-    end-to-end test that touches everything once. This probe gives an LLM
-    the exported names from your source files and the imports inside your
-    test files, then asks whether the surface is named and exercised.
-    Cached, so a clean run is free.
-  `,
-
+  rationale:
+    "Compare a sample of public APIs and CLI entry points with test descriptions, assertions and imports. This estimates visible behavioral coverage. It does not execute tests.",
   remediation:
-    "Test by named export, not just end-to-end. For each major public function/class, add a test file that imports it by name and exercises its contract. Co-locate tests (`foo.ts` + `foo.test.ts`) or mirror the source layout in a parallel `test/` tree — both let an agent find the test for a symbol it just touched.",
+    "Choose an important public behavior and locate its actual tests. If missing, add a focused regression test that fails when the behavior changes. For a CLI assert output and exit status, for a service check the response and side effects.",
 
   async detect(ev) {
-    const allPaths = ev.size_stats.files
-      .map((f) => f.path)
-      .filter((p) => SOURCE_FILE.test(p) && !SKIP_DIRS.test(`/${p}`));
-
-    const testPaths: string[] = [];
-    const sourcePaths: string[] = [];
-    for (const p of allPaths) {
-      if (TEST_FILE.test(p)) testPaths.push(p);
-      else sourcePaths.push(p);
-    }
+    const allPaths = ev.size_stats.files.filter(isProjectSource).map((f) => f.path);
+    const testPaths = spreadPaths(allPaths.filter(isTestFile));
+    const sourcePaths = spreadPaths(allPaths.filter((p) => !isTestFile(p)));
 
     if (testPaths.length === 0) {
       return { kind: "na", reason: "no test files detected" };
@@ -144,8 +135,17 @@ export default defineProbe({
     for (const p of sourcesToScan) {
       const text = await ev.files.readText(p);
       if (!text) continue;
-      const lines = extractPublicSurface(p, text);
-      for (const l of lines) exportLines.push(`${p}: ${l}`);
+      const lines = [
+        ...extract(text, /\.(?:command|option|argument|route)\s*\(|\b(?:flag\.|argparse\.)/),
+        ...extractPublicSurface(p, text),
+      ];
+      if (lines.length)
+        exportLines.push(
+          `${p}: ${lines.join("\n")}`.slice(
+            0,
+            Math.floor((MAX_INPUT_CHARS / 2 - 300) / sourcesToScan.length),
+          ),
+        );
     }
 
     const importLines: string[] = [];
@@ -153,30 +153,34 @@ export default defineProbe({
     for (const p of testsToScan) {
       const text = await ev.files.readText(p);
       if (!text) continue;
-      const lines = extractTestReferences(p, text);
-      for (const l of lines) importLines.push(`${p}: ${l}`);
+      const lines = [
+        ...testEvidenceLines(text),
+        ...extract(text, /\b(?:spawnSync|execFileSync|subprocess\.run)\s*\(/),
+        ...extractTestReferences(p, text),
+      ];
+      if (lines.length)
+        importLines.push(
+          `${p}: ${lines.join("\n")}`.slice(
+            0,
+            Math.floor((MAX_INPUT_CHARS / 2 - 300) / testsToScan.length),
+          ),
+        );
     }
 
     if (exportLines.length === 0 && importLines.length === 0) {
       return { kind: "na", reason: "no exports or test imports could be extracted" };
     }
 
-    const inputParts: string[] = [];
-    inputParts.push(
-      `# Project shape`,
-      `${sourcePaths.length} source files, ${testPaths.length} test files`,
-      `(showing exports from up to ${MAX_SOURCE_FILES} sources, imports from up to ${MAX_TEST_FILES} tests)`,
-      "",
-      "# Test file paths",
-      testsToScan.join("\n"),
-      "",
-      "# Public surface from source files",
-      exportLines.join("\n"),
-      "",
-      "# Imports/references inside test files",
-      importLines.join("\n"),
-    );
-    const input = inputParts.join("\n").slice(0, MAX_INPUT_CHARS);
+    const coverage = `Sampled ${sampleSize(exportLines.length, sourcePaths.length, "source file")} and ${sampleSize(importLines.length, testPaths.length, "test file")}`;
+    const input = [
+      coverage,
+      "# Public surface",
+      ...exportLines,
+      "# Test scenarios, assertions and imports",
+      ...importLines,
+    ]
+      .join("\n")
+      .slice(0, MAX_INPUT_CHARS);
 
     const result = await ev.judge.score({
       probeId: "tests.cover-public-surface",
@@ -189,7 +193,7 @@ export default defineProbe({
       kind: "judge",
       score: result.score,
       perCriterion: result.perCriterion,
-      rationale: result.rationale,
+      rationale: `${coverage}. ${result.rationale}`,
       model: result.model,
     };
   },
@@ -197,6 +201,14 @@ export default defineProbe({
   score: { kind: "judge" },
 
   fixtures: [
+    weakEvidence(
+      {
+        "src/cli.ts": 'program.command("check");',
+        "tests/cli.ts": 'test("cli starts",()=>{spawnSync("demo")})',
+      },
+      "Sampled 1 of 1 source file and 1 of 1 test file",
+      "The test starts a process without checking its result.",
+    ),
     {
       name: "no-tests",
       evidence: {
@@ -249,7 +261,8 @@ export default defineProbe({
           kind: "judge",
           score: 80,
           perCriterion: { "surface-named": 80, breadth: 80, discoverability: 80 },
-          rationale: "Named exports referenced in colocated tests.",
+          rationale:
+            "Sampled 1 of 1 source file and 1 of 1 test file. Named exports referenced in colocated tests.",
           model: "fixture",
         },
         score: 80,
@@ -284,7 +297,8 @@ export default defineProbe({
           kind: "judge",
           score: 80,
           perCriterion: { "surface-named": 80, breadth: 80, discoverability: 80 },
-          rationale: "Python public function imported by name from mirrored tests.",
+          rationale:
+            "Sampled 1 of 1 source file and 1 of 1 test file. Python public function imported by name from mirrored tests.",
           model: "fixture",
         },
         score: 80,

@@ -9,6 +9,10 @@ function isLinked(skill: SkillFile): boolean {
   return skill.link !== null || skill.dirLink !== null;
 }
 
+function scope(root: string) {
+  return root.replace(/(?:^|\/)\.[^/]+\/skills$/, "");
+}
+
 function pickCanonical(skills: readonly SkillFile[]): string {
   const roots = new Map<string, number>();
   for (const s of skills) roots.set(s.root, (roots.get(s.root) ?? 0) + (isLinked(s) ? 0 : 1));
@@ -18,7 +22,7 @@ function pickCanonical(skills: readonly SkillFile[]): string {
 
 export default defineProbe({
   id: "agent.skills-single-source",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "consistency", weight: 1 }],
   tier: "static",
   evidence: ["agent_config"],
@@ -34,7 +38,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Keep `.agents/skills` as the only real root and replace each other root with a directory link (`ln -s ../.agents/skills .claude/skills`), or link each skill directory. Delete drifted copies after merging their differences into the canonical skill.",
+    "Check duplicate skill names for conflicting procedures in the same scope. Repair broken links. Share common content where clients support it and preserve intentional client-specific steps.",
 
   async detect(ev) {
     const skills = ev.agent_config.skills;
@@ -59,6 +63,7 @@ export default defineProbe({
         }
         continue;
       }
+      if (scope(skill.root) !== scope(canonical)) continue;
       const same = byHash.get(skill.sha256);
       if (same) {
         items.push({
@@ -73,14 +78,14 @@ export default defineProbe({
         items.push({
           location: { path: skill.path },
           severity: "warn",
-          message: `drifted copy of ${named.path}: same name, different content`,
+          message: `compare against ${named.path}: same name, different content`,
         });
         continue;
       }
       items.push({
         location: { path: skill.path },
         severity: "info",
-        message: `only under ${skill.root}; move it to ${canonical} so every harness sees it`,
+        message: `only under ${skill.root}, check that the intended clients discover it`,
       });
     }
     items.sort((a, b) => a.location.path.localeCompare(b.location.path));
@@ -133,7 +138,7 @@ export default defineProbe({
             {
               location: { path: ".claude/skills/b/SKILL.md" },
               severity: "warn",
-              message: "drifted copy of .agents/skills/b/SKILL.md: same name, different content",
+              message: "compare against .agents/skills/b/SKILL.md: same name, different content",
             },
             {
               location: { path: ".claude/skills/d/SKILL.md" },
@@ -143,8 +148,7 @@ export default defineProbe({
             {
               location: { path: ".codex/skills/c/SKILL.md" },
               severity: "info",
-              message:
-                "only under .codex/skills; move it to .agents/skills so every harness sees it",
+              message: "only under .codex/skills, check that the intended clients discover it",
             },
           ],
         },

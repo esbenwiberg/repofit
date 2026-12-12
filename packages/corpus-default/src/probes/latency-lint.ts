@@ -1,34 +1,54 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
-import { LATENCY_BANDS } from "./_shared/latency-bands.js";
+import { LATENCY_BANDS, timing } from "./_shared/latency-bands.js";
 
 export default defineProbe({
   id: "latency.lint",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "latency", weight: 1 }],
   tier: "executed",
   evidence: ["toolchain", "commands"],
 
-  rationale: `
-    Lint should be the cheapest gate — agents rerun it many times per
-    task. A slow linter pushes them to skip the loop. Bands match the
-    rest of the executed-latency family.
-  `,
+  rationale:
+    "Measure one successful lint command after a warm-up attempt in this checkout. Startup, machine load and cache state can change the result. Inspect both attempts and repeat before drawing conclusions.",
 
   remediation:
-    "Switch to a fast linter or trim the ruleset. Biome (Rust-based) and ruff (also Rust) are dramatically faster than ESLint / flake8. Cache lint results when possible. Lint should finish in seconds — if it's slow, agents skip it.",
+    "Repeat linting on the same machine with comparable caches. Profile costly rules, exclude generated artifacts and verify a local cache against an uncached CI pass.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.lint;
-    if (!cmd) return { kind: "na", reason: "no lint command for the primary stack" };
-    const run = await ev.commands.run({ argv: cmd.argv, warmup: 1, timeoutMs: 300_000 });
-    if (run.timedOut) return { kind: "na", reason: "lint command timed out" };
-    if (run.exitCode !== 0) return { kind: "na", reason: `lint exited ${run.exitCode}` };
-    return { kind: "magnitude", value: run.durationMs, unit: "ms" };
+    if (!cmd)
+      return {
+        kind: "na",
+        reason: ev.toolchain.commandNotes?.lint ?? "no lint command for the primary stack",
+      };
+    return timing(ev, "lint", cmd.argv, 300000);
   },
 
   score: { kind: "magnitude", direction: "negative", bands: LATENCY_BANDS },
 
   fixtures: [
+    {
+      name: "unavailable-checker",
+      evidence: {
+        toolchain: { commands: { lint: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: false }],
+      },
+      expect: {
+        reading: {
+          kind: "error",
+          error: "lint command could not start or ended without an exit code",
+        },
+        score: null,
+      },
+    },
+    {
+      name: "slow-checker",
+      evidence: {
+        toolchain: { commands: { lint: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: 0, durationMs: 180000 }],
+      },
+      expect: { reading: { kind: "magnitude", value: 180000, unit: "ms" }, score: 20 },
+    },
     {
       name: "no-lint-command",
       evidence: { toolchain: { primary: null } },

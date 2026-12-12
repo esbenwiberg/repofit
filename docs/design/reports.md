@@ -6,6 +6,20 @@
 
 ---
 
+## Current report fields
+
+The v1 JSON report carries the effective profile and selected tiers, probe
+`context`, `notices`, failure `reasons` and, for ratchets, `comparison`.
+`comparison.before` and `comparison.current` contain the per-dimension
+values used by the gate. The top-level scores show the full populations.
+Probe details can include `coverage`, `judgeInput`, `waived` and `advisory`.
+Raw predicate values remain observations. A negative predicate passes on false.
+`workspaces` groups non-generated inventory files and active inventory findings
+by nearest manifest. Root commands provide no proof of child execution.
+`runtime` describes the local execution environment. Command streams are
+empty by default. `--diagnostics` requests bounded, best-effort redacted streams.
+Analyze reports are separate and can contain source text and experiment output.
+
 ## 1. Output modes
 
 | Mode | When | Audience | CLI flag |

@@ -1,26 +1,17 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { sampleSize } from "./_shared/sampling.js";
+import { excerpt } from "./_shared/test-discovery.js";
+import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "1.0.0";
+const PROBE_VERSION = "1.1.0";
 const MAX_SPECS = 4;
 const MAX_CHARS_PER_SPEC = 4_000;
 const MAX_INPUT_CHARS = 18_000;
 
-const SPEC_DIRS = [
-  "specs",
-  "spec",
-  ".specify",
-  "docs/specs",
-  "docs/features",
-  "features",
-  ".features",
-  "rfcs",
-  "docs/rfcs",
-];
-
-const SPEC_FILE = /\.(?:md|markdown)$/i;
+import { discoverSpecs } from "./_shared/spec-discovery.js";
 
 const RUBRIC = {
-  task: "Judge whether the feature specs in this repo would let a coding agent build a feature correctly without further back-and-forth — and whether they'd recognize when the agent's work is done.",
+  task: "Judge only the sampled excerpts. Accept contracts, issues and examples without prescribed headings. Assess whether the visible criteria would let a coding agent build a feature correctly without further back-and-forth — and whether they'd recognize when the agent's work is done.",
   criteria: [
     {
       id: "description",
@@ -30,7 +21,7 @@ const RUBRIC = {
     {
       id: "design",
       description:
-        "Is there a design section — data shape, API surface, key flows, UI sketch or wireframe reference, integration points? Specs that jump straight from 'add a search bar' to 'tests' miss the place where ambiguity hides.",
+        "Are the affected interfaces, data shapes or user flows clear from the prose, schema or examples?",
     },
     {
       id: "acceptance",
@@ -40,7 +31,7 @@ const RUBRIC = {
     {
       id: "consistency",
       description:
-        "Do the spec files follow a recognisable shape — same headings, similar level of detail — or do they look like ad-hoc notes from different authors? Consistency is what lets the agent know which section to write into when adding a new feature.",
+        "Are the examples and contracts internally consistent and easy to navigate? Different formats are acceptable.",
     },
   ],
 } as const;
@@ -52,38 +43,24 @@ export default defineProbe({
   tier: "reasoned",
   evidence: ["files", "size_stats", "judge"],
 
-  rationale: `
-    specs.present checks that a specs/ folder exists with at least one
-    file. It can't tell whether those files are actual feature specs
-    (description + design + acceptance criteria) or empty templates. This
-    probe samples up to four specs and asks an LLM whether they describe
-    what to build, how, and how to know when it's done. Cached.
-  `,
-
+  rationale:
+    "Sample local specifications, contracts and acceptance examples for checkable behavior. Omitted material may provide additional context.",
   remediation:
-    "Each spec should cover four sections: (1) Description — what the feature is and who it's for, (2) Design — data shape, API surface, key flows, (3) Acceptance — concrete checkable criteria ('given X, then Y'), (4) consistent shape across specs (same headings, similar depth). The goal: an agent reads one spec and can build the feature without further questions.",
+    "Check the complete document. Clarify who relies on the feature, the relevant interface, an expected outcome and a failure case in the existing format.",
 
   async detect(ev) {
-    const specPaths: string[] = [];
-    for (const f of ev.size_stats.files) {
-      if (!SPEC_FILE.test(f.path)) continue;
-      if (SPEC_DIRS.some((dir) => f.path.startsWith(`${dir}/`))) {
-        specPaths.push(f.path);
-      }
-    }
-
+    const specPaths = await discoverSpecs(ev);
     if (specPaths.length === 0) {
       return { kind: "na", reason: "no feature specs found" };
     }
 
-    const sorted = [...new Set(specPaths)].sort();
     const sampled: { path: string; text: string }[] = [];
     let totalChars = 0;
-    for (const p of sorted) {
+    for (const p of specPaths) {
       if (sampled.length >= MAX_SPECS) break;
       const text = await ev.files.readText(p);
       if (!text) continue;
-      const slice = text.slice(0, MAX_CHARS_PER_SPEC);
+      const slice = excerpt(text, MAX_CHARS_PER_SPEC);
       sampled.push({ path: p, text: slice });
       totalChars += slice.length;
       if (totalChars >= MAX_INPUT_CHARS) break;
@@ -93,7 +70,8 @@ export default defineProbe({
       return { kind: "na", reason: "spec files declared but unreadable" };
     }
 
-    const input = sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n");
+    const coverage = `Sampled ${sampleSize(sampled.length, specPaths.length, "spec")}`;
+    const input = `${coverage}\n${sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n")}`;
     const result = await ev.judge.score({
       probeId: "specs.quality",
       probeVersion: PROBE_VERSION,
@@ -105,7 +83,7 @@ export default defineProbe({
       kind: "judge",
       score: result.score,
       perCriterion: result.perCriterion,
-      rationale: result.rationale,
+      rationale: `${coverage}. ${result.rationale}`,
       model: result.model,
     };
   },
@@ -113,6 +91,11 @@ export default defineProbe({
   score: { kind: "judge" },
 
   fixtures: [
+    weakEvidence(
+      { "specs/login.md": "Improve login." },
+      "Sampled 1 of 1 spec",
+      "No observable acceptance condition.",
+    ),
     {
       name: "no-specs",
       evidence: {
@@ -159,7 +142,8 @@ export default defineProbe({
             acceptance: 80,
             consistency: 80,
           },
-          rationale: "Problem stated, design sketched, acceptance criteria concrete.",
+          rationale:
+            "Sampled 1 of 1 spec. Problem stated, design sketched, acceptance criteria concrete.",
           model: "fixture",
         },
         score: 80,

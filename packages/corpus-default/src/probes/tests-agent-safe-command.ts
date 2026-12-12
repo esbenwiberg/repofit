@@ -1,12 +1,8 @@
-import type { InventoryItem } from "@esbenwiberg/repofit/sdk";
-import { defineProbe } from "@esbenwiberg/repofit/sdk";
-
-const AGENT_SAFE_TEST_SCRIPTS = ["test:agent", "test:unit", "test:smoke", "test:fast"] as const;
-const E2E_TEST_HINT = /\b(playwright|cypress|testcafe|webdriver|selenium|detox|e2e)\b/i;
+import { defineProbe, inspectTestCommand } from "@esbenwiberg/repofit/sdk";
 
 export default defineProbe({
   id: "tests.agent-safe-command",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [
     { id: "feedback", weight: 1 },
     { id: "latency", weight: 0.5 },
@@ -14,59 +10,48 @@ export default defineProbe({
   tier: "static",
   evidence: ["node_package", "toolchain"],
 
-  rationale: `
-    Executed probes should not surprise a repo by running hundreds of browser
-    tests. Repofit resolves one test command for the primary stack (Node,
-    Python, .NET, or Go). For Node projects it prefers fast agent-safe scripts
-    (test:agent, test:unit, test:smoke, test:fast) before npm test. If the
-    resolved command looks e2e-heavy, this probe asks the repo to expose a
-    smaller verification command or configure toolchain.commands.test.
-  `,
-
+  rationale:
+    "Inspect the selected command, including the Node script body, lifecycle hooks and simple aliases. A recognized runner indicates a candidate for local verification. Only an executed run can establish speed or isolation.",
   remediation:
-    "Expose a fast verification command for the primary stack. Node: add `test:agent`, `test:unit`, `test:smoke`, or `test:fast`, and keep full browser/e2e suites under `test:e2e` or an explicit CI-only command. Python/.NET/Go: keep the default test command focused on the fast suite, or set `toolchain.commands.test` in `repofit.config.json` to the exact command repofit should run in executed mode.",
+    "Expose a focused local suite, for example test:unit. Keep browser coverage in CI or opt in explicitly via toolchain.commands.test. Inspect the selected command and compare repeat timings before calling it fast.",
 
   async detect(ev) {
-    if (!ev.toolchain.primary) return { kind: "na", reason: "no supported primary stack" };
-
-    const items: InventoryItem[] = [];
-    const resolvedTest = ev.toolchain.commands.test;
-
-    if (!resolvedTest) {
-      items.push({
-        location: { path: "repofit.config.json#toolchain.commands.test" },
-        severity: "warn",
-        message: "no fast test command resolved for the primary stack",
-      });
-      return { kind: "inventory", items };
+    const test = ev.toolchain.commands.test;
+    if (!ev.toolchain.primary && !test) return { kind: "na", reason: "no supported primary stack" };
+    const fallback = "repofit.config.json#toolchain.commands.test";
+    if (!test) {
+      return {
+        kind: "inventory",
+        items: [
+          {
+            location: { path: fallback },
+            severity: "warn",
+            message:
+              ev.toolchain.commandNotes?.test ??
+              "no fast test command resolved for the primary stack",
+          },
+        ],
+      };
     }
-
-    if (ev.toolchain.primary === "node") {
-      const scripts = ev.node_package.scripts ?? {};
-      const hasSafe = AGENT_SAFE_TEST_SCRIPTS.some((script) => hasScript(scripts, script));
-      const test = scripts.test ?? "";
-
-      if (!hasSafe && E2E_TEST_HINT.test(test)) {
-        items.push({
-          location: { path: "package.json#scripts.test" },
+    const { script, suite } = inspectTestCommand(test, ev.node_package.scripts);
+    if (suite === "unknown")
+      return { kind: "na", reason: "selected test wrapper does not identify a suite" };
+    if (suite === "runner") return { kind: "inventory", items: [] };
+    return {
+      kind: "inventory",
+      items: [
+        {
+          location: {
+            path: test.source === "node" && script ? `package.json#scripts.${script}` : fallback,
+          },
           severity: "warn",
           message:
-            "npm test looks e2e-heavy; add test:agent/test:unit/test:smoke or configure toolchain.commands.test",
-        });
-      }
-    }
-
-    const argvText = resolvedTest.argv.join(" ");
-    if (resolvedTest.source !== "node" && E2E_TEST_HINT.test(argvText)) {
-      items.push({
-        location: { path: "repofit.config.json#toolchain.commands.test" },
-        severity: "warn",
-        message:
-          "resolved test command looks e2e-heavy; configure toolchain.commands.test with a faster suite",
-      });
-    }
-
-    return { kind: "inventory", items };
+            suite === "browser"
+              ? "selected test command appears to run browser or e2e tests"
+              : "selected script is a placeholder",
+        },
+      ],
+    };
   },
 
   score: {
@@ -76,6 +61,54 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "browser-behind-agent-script",
+      evidence: {
+        toolchain: {
+          primary: "node",
+          commands: { test: { source: "node", argv: ["pnpm", "run", "test:agent"] } },
+        },
+        node_package: { present: true, scripts: { "test:agent": "playwright test" } },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "package.json#scripts.test:agent" },
+              severity: "warn",
+              message: "selected test command appears to run browser or e2e tests",
+            },
+          ],
+        },
+        score: 70,
+      },
+    },
+    {
+      name: "explicit-suite-overrides-browser-default",
+      evidence: {
+        toolchain: {
+          primary: "node",
+          commands: { test: { source: "explicit", argv: ["vitest", "run"] } },
+        },
+        node_package: { present: true, scripts: { test: "playwright test" } },
+      },
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "opaque-wrapper",
+      evidence: {
+        toolchain: {
+          primary: "node",
+          commands: { test: { source: "node", argv: ["yarn", "run", "test:agent"] } },
+        },
+        node_package: { present: true, scripts: { "test:agent": "./check.sh" } },
+      },
+      expect: {
+        reading: { kind: "na", reason: "selected test wrapper does not identify a suite" },
+        score: null,
+      },
+    },
     {
       name: "no-supported-stack",
       evidence: { toolchain: { primary: null } },
@@ -159,8 +192,7 @@ export default defineProbe({
             {
               location: { path: "package.json#scripts.test" },
               severity: "warn",
-              message:
-                "npm test looks e2e-heavy; add test:agent/test:unit/test:smoke or configure toolchain.commands.test",
+              message: "selected test command appears to run browser or e2e tests",
             },
           ],
         },
@@ -169,7 +201,3 @@ export default defineProbe({
     },
   ],
 });
-
-function hasScript(scripts: Record<string, string>, name: string): boolean {
-  return typeof scripts[name] === "string" && scripts[name].trim().length > 0;
-}

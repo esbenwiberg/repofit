@@ -30,7 +30,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Pick a changelog strategy and commit at least one artifact for it: a hand-edited `CHANGELOG.md`, a fragments directory like `.changeset/`, or per-release notes under `docs/release/`. The shape doesn't matter — what matters is that an agent can see the pattern and follow it.",
+    "For published changes, link the release workflow and an actual entry or release note from the contributor guide. Follow the established process.",
 
   async detect(ev) {
     if (STRATEGY_FILES.some((p) => ev.files.has(p))) {

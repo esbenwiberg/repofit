@@ -1,25 +1,21 @@
 import type { Location } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
-const ADR_DIRS = ["docs/adr/", "doc/adr/", "adr/", "decisions/", "docs/decisions/"];
-const ADR_FILE_PATTERN = /\.(md|markdown)$/i;
+import { decisionPath } from "./_shared/agent-decisions.js";
 
 export default defineProbe({
   id: "docs.adr-presence",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "derived",
   evidence: ["size_stats"],
 
   rationale: `
-    Architecture Decision Records explain *why* the codebase looks the way
-    it does — exactly the questions an agent would otherwise ask the team.
-    Counting ADRs is cheap and revealing: zero means decisions are tribal
-    knowledge.
+    Decision records preserve rationale for future contributors. File counts
+    only describe recognizable documentation conventions.
   `,
-
   remediation:
-    "Start writing ADRs (Architecture Decision Records) under `docs/adr/`. Each one captures one decision: the context, the options, what you chose, and why. Even short ADRs (50–200 words) prevent future debates from re-litigating settled choices. Templates: see adr.github.io or `Nygard`-style.",
+    "Link your decision log from the project guide. For consequential choices, capture the context, alternatives, outcome and tradeoffs in a format maintainers use.",
 
   async detect(ev) {
     if (ev.size_stats.source === "none") {
@@ -27,7 +23,7 @@ export default defineProbe({
     }
     const samples: Location[] = [];
     for (const f of ev.size_stats.files) {
-      if (ADR_DIRS.some((d) => f.path.startsWith(d)) && ADR_FILE_PATTERN.test(f.path)) {
+      if (f.bytes > 0 && decisionPath(f.path)) {
         samples.push({ path: f.path });
       }
     }
@@ -41,6 +37,36 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "no-index",
+      evidence: { size_stats: { source: "none" } },
+      expect: { reading: { kind: "na", reason: "no git working tree" }, score: null },
+    },
+    {
+      name: "architecture-decisions",
+      evidence: {
+        size_stats: {
+          files: ["README", "template", "one", "two", "three", "four", "five", "six"].map(
+            (name) => ({
+              path: `docs/architecture/decisions/${name}.adoc`,
+              bytes: 100,
+              depth: 3,
+              lines: 2,
+            }),
+          ),
+        },
+      },
+      expect: {
+        reading: {
+          kind: "count",
+          value: 6,
+          samples: ["one", "two", "three", "four", "five"].map((name) => ({
+            path: `docs/architecture/decisions/${name}.adoc`,
+          })),
+        },
+        score: 100,
+      },
+    },
     {
       name: "no-adrs",
       evidence: {

@@ -1,12 +1,11 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
-const PROBE_VERSION = "1.0.0";
+const PROBE_VERSION = "1.1.0";
 const MAX_ADRS = 5;
 const MAX_CHARS_PER_ADR = 3_000;
 const MAX_INPUT_CHARS = 18_000;
 
-const ADR_DIRS = ["docs/adr/", "doc/adr/", "adr/", "decisions/", "docs/decisions/"];
-const ADR_FILE = /\.(?:md|markdown)$/i;
+import { decisionPath } from "./_shared/agent-decisions.js";
 
 const RUBRIC = {
   task: "Judge the substance of these Architecture Decision Records. Are they recording real decisions in a form an agent could learn from, or are they templates with the slots empty?",
@@ -50,7 +49,7 @@ export default defineProbe({
   async detect(ev) {
     const adrPaths = ev.size_stats.files
       .map((f) => f.path)
-      .filter((p) => ADR_DIRS.some((d) => p.startsWith(d)) && ADR_FILE.test(p))
+      .filter((p) => decisionPath(p))
       .sort();
 
     if (adrPaths.length === 0) {
@@ -75,6 +74,9 @@ export default defineProbe({
 
     const input = sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n");
 
+    ev.coverage?.(
+      `Sampled ${sampled.length} of ${adrPaths.length} records, up to ${MAX_CHARS_PER_ADR} characters each.`,
+    );
     const result = await ev.judge.score({
       probeId: "docs.adr-quality",
       probeVersion: PROBE_VERSION,

@@ -1,9 +1,23 @@
 {
   "$schema": "https://repofit.dev/schema/config.v1.json",
   "version": 1,
-  "corpus": [{ "package": "@esbenwiberg/corpus-default", "version": "2.3.0" }],
+  "corpus": [{ "package": "@esbenwiberg/corpus-default", "version": "2.4.0" }],
   "gate": {
     "mode": "ratchet"
+  },
+  "toolchain": {
+    "commands": {
+      "secrets": [
+        "gitleaks",
+        "git",
+        "--log-opts=--all --diff-merges=first-parent",
+        "--redact",
+        "--no-banner",
+        "--exit-code",
+        "42",
+        "."
+      ]
+    }
   },
   "dimensions": {
     "consistency": {

@@ -10,7 +10,7 @@ const RUBRIC = {
     {
       id: "names-tell-story",
       description:
-        "Do directory, package, and top-level folder names communicate what's inside? Generic names like utils/, common/, helpers/, lib/, misc/ are worth fewer points than names that describe a concept (auth/, scoring/, reporters/).",
+        "Do directory, package, and top-level folder names communicate what's inside? Accept conventional names such as lib/ or utils/ if ownership is clear from their context. Cite a concrete ambiguous placement before recommending change.",
     },
     {
       id: "single-responsibility",
@@ -89,7 +89,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Rename generic top-level folders (utils/, common/, core/, helpers/, misc/, lib/) to names that describe a concept (auth/, scoring/, reporters/). Add an 'Architecture' or 'Where to find things' section to your README that maps major areas of the code. The goal: an agent landing in the repo can guess where to add new code from names alone.",
+    "Use a real change to locate ambiguous ownership. Map the relevant modules, allowed imports and examples in the project guide. Check consumers before considering a rename.",
 
   async detect(ev) {
     const stats = ev.size_stats;
@@ -97,7 +97,12 @@ export default defineProbe({
       return { kind: "na", reason: "no file inventory available" };
     }
 
-    const tree = buildTreeView(stats.files);
+    const sources = stats.files.filter((f) => !f.generated);
+    if (!sources.length) return { kind: "na", reason: "only generated files" };
+    const tree = buildTreeView(sources);
+    ev.coverage?.(
+      `Layout inference from ${sources.length} files, at most ${MAX_TREE_ENTRIES} tree entries. Verify imports against declared boundaries with repofit analyze.`,
+    );
     const readme = await ev.files.readText("README.md");
     const readmeSlice = readme === undefined ? "" : readme.slice(0, MAX_README_CHARS);
 

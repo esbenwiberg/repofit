@@ -40,8 +40,87 @@ test("real CLI retains existing warm-up/measured attempts, while static scans ex
       ["measured", 0],
     ]);
     expect(report.probes[0].score).toBe(100);
+    expect(report.notices.join(" ")).toContain("Mixed outcomes");
+    expect(report.executions[0].stdout).toBe("");
+    expect(report.executions[0].diagnosticsTruncated).toBe(true);
     expect(await readFile(join(cwd, "attempts"), "utf8")).toBe("2");
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
 }, 40_000);
+
+test("executed checks never auto-run ambiguous format or browser test scripts", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "repofit-cli-checks-"));
+  try {
+    await writeFile(
+      join(cwd, "package.json"),
+      JSON.stringify({
+        scripts: { format: "node marker.cjs", "test:agent": "node marker.cjs && playwright test" },
+      }),
+    );
+    await writeFile(join(cwd, "marker.cjs"), "require('node:fs').writeFileSync('marker','ran')");
+    for (const id of ["format.clean", "tests.clean"]) {
+      const run = spawnSync(
+        process.execPath,
+        [cli, "check", "--include", "executed", "--probe", id, "--json"],
+        { cwd, encoding: "utf8", timeout: 20000 },
+      );
+      expect(run.status, run.stderr).toBe(0);
+      const report = JSON.parse(run.stdout);
+      expect(report.executions).toEqual([]);
+      expect(report.probes[0].reading.kind).toBe("na");
+      await expect(readFile(join(cwd, "marker"))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  } finally {
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 45000);
+
+test("explicit three measurements score the median and retain the discarded warm-up", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "repofit-measure-"));
+  try {
+    await writeFile(
+      join(cwd, "repofit.config.json"),
+      JSON.stringify({
+        version: 1,
+        gate: { mode: "advisory" },
+        toolchain: { commands: { test: [process.execPath, "-e", "console.log('token=private')"] } },
+      }),
+    );
+    const run = spawnSync(
+      process.execPath,
+      [
+        cli,
+        "check",
+        "--probe",
+        "latency.test-suite",
+        "--include",
+        "executed",
+        "--timing-samples",
+        "3",
+        "--diagnostics",
+        "--json",
+      ],
+      { cwd, encoding: "utf8", timeout: 20000 },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    const report = JSON.parse(run.stdout);
+    expect(report.executions.map((r: { role: string }) => r.role)).toEqual([
+      "warmup",
+      "measured",
+      "measured",
+      "measured",
+    ]);
+    expect(report.probes[0].reading.value).toBe(
+      report.executions
+        .slice(1)
+        .map((r: { durationMs: number }) => r.durationMs)
+        .sort((a: number, b: number) => a - b)[1],
+    );
+    expect(report.executions[0].stdout).toContain("[redacted]");
+    expect(run.stdout).not.toContain("private')");
+    expect(report.context["latency.test-suite"].samples).toBe(3);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}, 25000);

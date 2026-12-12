@@ -66,6 +66,12 @@ function inputFrom(overrides: Partial<ReportInput>): ReportInput {
 }
 
 describe("html reporter", () => {
+  test("labels the actual number of evidence notices", () => {
+    expect(renderHtml(inputFrom({ notices: [] }))).not.toContain("Evidence and baseline");
+    expect(renderHtml(inputFrom({ notices: ["one"] }))).toContain("1 notice</summary>");
+    expect(renderHtml(inputFrom({ notices: ["one", "two"] }))).toContain("2 notices</summary>");
+  });
+
   test("emits a complete html document", () => {
     const html = renderHtml(inputFrom({}));
     expect(html).toMatch(/^<!doctype html>/i);

@@ -19,7 +19,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Adopt Conventional Commits (`type(scope): subject`, where type is feat/fix/docs/style/refactor/perf/test/build/ci/chore/revert/breaking/security). Enforce with a commit-msg hook (e.g., commitlint, or a shell `.githooks/commit-msg`). Document the format in CONTRIBUTING.md or CLAUDE.md so agents can imitate it.",
+    "Check CONTRIBUTING.md and release automation. If Conventional Commits drive the release, give an accepted example and validate the next message. Keep existing history intact.",
 
   async detect(ev) {
     if (!ev.commit_history.available) {

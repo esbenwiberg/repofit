@@ -47,10 +47,10 @@ async function anyMatchInFiles(
 
 export default defineProbe({
   id: "format.configured",
-  version: "1.1.0",
+  version: "1.2.0",
   dimensions: [{ id: "consistency", weight: 1 }],
   tier: "static",
-  evidence: ["node_package", "files", "size_stats"],
+  evidence: ["toolchain", "node_package", "files", "size_stats"],
 
   rationale: `
     A configured formatter is the cheapest insurance that an agent's diff
@@ -64,12 +64,16 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add a formatter: `@biomejs/biome` or `prettier` in devDependencies (Node), `[tool.ruff.format]` in pyproject.toml (Python), or `spotless` / `CSharpier` / `rubocop` for the other ecosystems. Go and Rust get gofmt/rustfmt for free with go.mod/Cargo.toml.",
+    "Expose a check-only formatter for the affected package. For example, add a format:check script running 'prettier --check .' or configure toolchain.commands.format. Keep rewrites separate and confirm the check fails on an unformatted sample.",
 
   async detect(ev) {
+    if (ev.toolchain.commands.format?.source === "explicit")
+      return { kind: "predicate", value: true };
     if (ev.node_package.present) {
       const hasFormatterDep = NODE_FORMATTERS.some((f) => f in ev.node_package.devDependencies);
-      const hasFormatScript = typeof ev.node_package.scripts.format === "string";
+      const hasFormatScript = ["format", "format:check"].some(
+        (name) => !!ev.node_package.scripts[name]?.trim(),
+      );
       if (hasFormatterDep || hasFormatScript) return { kind: "predicate", value: true };
     }
 

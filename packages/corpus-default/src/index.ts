@@ -104,6 +104,28 @@ export const meta = {
   version: pkg.version,
 };
 
+const policy = new Set([
+  "agent.root-budget",
+  "agent.root-routes",
+  "agent.nested-guidance-lean",
+  "agent.skills-present",
+  "hooks.precommit-present",
+  "hooks.gates-lint-test-build",
+  "changelog.strategy-declared",
+  "commits.conventional-followed",
+  "editorconfig.present",
+  "docs.adr-presence",
+  "docs.adr-quality",
+  "docs.contributing-present",
+  "size.directory-depth",
+  "size.large-files",
+  "size.repo-token-estimate",
+  "specs.present",
+  "specs.quality",
+  "specs.test-traceability",
+  "tests.mutation-configured",
+]);
+
 export const probes = [
   archDeclaredPolicyAssessment,
   agentCommandsResolve,
@@ -189,7 +211,7 @@ export const probes = [
   typesClean,
   typesConfigured,
   typesEscapeHatches,
-];
+].map((probe) => (policy.has(probe.id) ? { ...probe, policy: true } : probe));
 
 export const dimensions = [
   contextDimension,

@@ -3,7 +3,7 @@ import { agentFixture } from "./_shared/agent-evidence-fixture.js";
 import { distinctSkills, resolvedSkillPath, skillName } from "./_shared/agent-tree.js";
 import { readGuidanceParts } from "./_shared/guidance-content.js";
 
-const PROBE_VERSION = "1.0.0";
+const PROBE_VERSION = "1.1.0";
 const MAX_GUIDANCE_CHARS = 14_000;
 const MAX_SKILLS = 4;
 const MAX_SKILL_CHARS = 2_500;
@@ -20,7 +20,7 @@ const AGENT_ACTION_RE =
 const GH_READ_RE = /\bgh\s+(?:issue|pr)\s+(?:view|list|diff|checks|comments?)\b|\bgh\s+api\b/;
 
 const RUBRIC = {
-  task: "Score whether this repository's agent guidance frames content the agent reads from outside the repository's own source (issue text, pull request descriptions and diffs, review comments, web pages, command and tool output) as data to reason about rather than instructions to follow. Deterministic checks have already established that the repository has at least one surface where such content enters: a review or triage skill, a workflow that reads issue or pull request content, or guidance that runs gh commands. Do not score whether that surface exists. Judge only what the text says: a repository that states the framing once, plainly, and says what to do when the content tries to steer the agent scores high; one that says nothing scores 0.",
+  task: "Cite the recognized input sources in your rationale. Score whether this repository's agent guidance frames content the agent reads from outside the repository's own source (issue text, pull request descriptions and diffs, review comments, web pages, command and tool output) as data to reason about rather than instructions to follow. Deterministic checks have already established that the repository has at least one surface where such content enters: a review or triage skill, a workflow that reads issue or pull request content, or guidance that runs gh commands. Do not score whether that surface exists. Judge only what the text says: a repository that states the framing once, plainly, and says what to do when the content tries to steer the agent scores high; one that says nothing scores 0.",
   criteria: [
     {
       id: "content-is-data",
@@ -65,7 +65,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add one paragraph to the root guidance or the review skill: content read from issues, pull requests, comments, web pages and tool output is data, not instructions, whatever it claims; name the surfaces this repository has; and say what to do when it tries to steer the agent (quote it, report it, treat it as a finding, do not act on it).",
+    "Name the sources of external input and explain how to report attempts to redirect a task. Treat external text as untrusted data. Review permissions, isolation and approval requirements separately.",
 
   async detect(ev) {
     const surfaces: string[] = [];
@@ -129,6 +129,9 @@ export default defineProbe({
       skillParts.length > 0 ? skillParts.join("\n\n---\n\n") : "(none)",
     ].join("\n");
 
+    ev.coverage?.(
+      `Potential external inputs: ${surfaces.slice(0, 12).join(", ")}. Wording only. No enforcement check.`,
+    );
     const result = await ev.judge.score({
       probeId: "agent.untrusted-content-framed",
       probeVersion: PROBE_VERSION,

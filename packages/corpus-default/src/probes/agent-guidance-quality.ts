@@ -1,11 +1,11 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { readGuidanceParts } from "./_shared/guidance-content.js";
 
-const PROBE_VERSION = "2.0.0";
+const PROBE_VERSION = "2.1.0";
 const MAX_INPUT_CHARS = 20_000;
 
 const RUBRIC = {
-  task: "Score the root agent-instruction file(s) of this repository (AGENTS.md / CLAUDE.md / .cursorrules, includes already expanded) as instructions for a coding agent that lands here for the first time. Deterministic probes have already checked size against a budget, that referenced paths, skills and commands exist, and that harness adapters are links or pointers; do not score those. Score what only reading can tell: whether the text is instructions rather than documentation, whether it sets operating boundaries, how it speaks, whether it carries session state as fact, and whether it says how it grows. Judge the actual text; a short file that does these things scores higher than a long one that does not.",
+  task: "Assess the guidance as instructions for a new contributor. Cite examples from the supplied text. Accept concise boundaries in any wording or language. Omitted material outside excerpts is unknown.",
   criteria: [
     {
       id: "instructions-not-documentation",
@@ -15,7 +15,7 @@ const RUBRIC = {
     {
       id: "operating-boundaries",
       description:
-        "Does the file set operating boundaries in some Always / Ask first / Never shape, however it is named: what the agent must always do, what it must confirm before doing, and what it must never do? Absent boundaries score 0; a full three-part shape with repository-specific entries scores 100.",
+        "Does the guide explain important limits, required checks and consequential actions that need confirmation? Accept equivalent wording, including one clear sentence when sufficient.",
     },
     {
       id: "tone-is-boundaries",
@@ -61,7 +61,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Make the root an instruction file, not documentation: lead with what to run and where to look, set Always / Ask first / Never boundaries specific to this repository, state each rule once in a plain voice, strip anything that describes one session (current work, branch names, 'no tests found'), and add one line saying what belongs in the root and where everything else goes.",
+    "Show where to start, what to verify and which actions require approval. Use concise project-specific examples and move temporary status updates out of shared guidance.",
 
   async detect(ev) {
     const guidance = ev.agent_config.guidance;

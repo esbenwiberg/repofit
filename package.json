@@ -20,6 +20,7 @@
     "test:agent": "npm --workspace @esbenwiberg/corpus-default test -- --testTimeout=10000 && npm --workspace @esbenwiberg/repofit test -- --testTimeout=10000",
     "smoke": "npm run build -w @esbenwiberg/repofit && node packages/engine/dist/cli/index.js --version",
     "arch:check": "depcruise --config .dependency-cruiser.cjs packages",
+    "calibrate:ignore": "node scripts/calibrate-ignore.mjs",
     "knip": "knip",
     "audit": "npm audit --audit-level=high"
   },

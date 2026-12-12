@@ -34,7 +34,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Keep API, message, and data-shape contracts in machine-readable files, then wire them to tests or generation/validation scripts. A contract that is not checked can drift into decorative documentation.",
+    "Link the contract and its producer to the validation command. Test an accepted example and a known invalid example, checking which rule rejected it.",
 
   async detect(ev) {
     const paths = ev.size_stats.files.filter((f) => !f.generated).map((f) => f.path);

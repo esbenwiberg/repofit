@@ -24,7 +24,8 @@ export default defineProbe({
     if (ev.size_stats.files.length === 0) {
       return { kind: "na", reason: "no tracked files" };
     }
-    const depths = ev.size_stats.files.map((f) => f.depth);
+    const depths = ev.size_stats.files.filter((f) => !f.generated).map((f) => f.depth);
+    if (!depths.length) return { kind: "na", reason: "only generated files" };
     return { kind: "distribution", samples: depths };
   },
 
@@ -41,6 +42,16 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "generated-only",
+      evidence: {
+        size_stats: {
+          source: "git-ls-files",
+          files: [{ path: "dist/generated.ts", depth: 2, generated: true }],
+        },
+      },
+      expect: { reading: { kind: "na", reason: "only generated files" }, score: null },
+    },
     {
       name: "shallow-tree",
       evidence: {

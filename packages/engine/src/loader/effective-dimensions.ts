@@ -1,4 +1,8 @@
-import type { DimensionRecipe, DimensionOverride as ProbeDimensionOverride } from "../sdk/types.js";
+import type {
+  DimensionRecipe,
+  Probe,
+  DimensionOverride as ProbeDimensionOverride,
+} from "../sdk/types.js";
 import type { DimensionConfigOverride, ProjectConfig } from "./config.js";
 
 export type EffectiveDimension = DimensionRecipe & {
@@ -10,9 +14,19 @@ export type EffectiveDimension = DimensionRecipe & {
 export function effectiveDimensions(
   recipes: DimensionRecipe[],
   config: ProjectConfig,
+  probes: Probe[] = [],
 ): EffectiveDimension[] {
   const projectDims = config.dimensions ?? {};
-  return recipes.map((recipe) => mergeOne(recipe, projectDims[recipe.id]));
+  return recipes.map((recipe) => {
+    const override = projectDims[recipe.id];
+    if (config.gate.profile !== "core") return mergeOne(recipe, override);
+    const defaults = Object.fromEntries(
+      probes
+        .filter((p) => p.policy && p.dimensions.some((d) => d.id === recipe.id))
+        .map((p) => [p.id, { weight: 0 }]),
+    );
+    return mergeOne(recipe, { ...override, probes: { ...defaults, ...override?.probes } });
+  });
 }
 
 function mergeOne(
@@ -33,9 +47,7 @@ function mergeOne(
   }
 
   const out: EffectiveDimension = {
-    id: recipe.id,
-    name: recipe.name,
-    description: recipe.description,
+    ...recipe,
     gating: override.gating ?? recipe.gating,
   };
   if (merged.size > 0) out.overrides = [...merged.values()];

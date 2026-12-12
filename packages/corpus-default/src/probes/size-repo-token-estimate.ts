@@ -19,7 +19,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "If full-repo context is costly, first check whether generated or vendored content is being counted and mark it with `.gitattributes` `linguist-generated=true` when appropriate. For genuinely large repos, split independent subsystems or avoid full-repo context in agent workflows. A moderate score is advisory — it means broad context costs more, not that the repo is inherently too big.",
+    "Bytes divided by four estimates broad context. Check which files a task actually reads, route to smaller relevant sections, and mark generated outputs accurately. Preserve meaningful boundaries.",
 
   async detect(ev) {
     if (ev.size_stats.source === "none") {
@@ -44,6 +44,11 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "no-inventory",
+      evidence: { size_stats: { source: "none", files: [] } },
+      expect: { reading: { kind: "na", reason: "no git working tree" }, score: null },
+    },
     {
       name: "tiny-repo",
       evidence: {

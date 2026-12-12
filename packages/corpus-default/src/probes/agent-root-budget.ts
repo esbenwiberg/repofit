@@ -1,12 +1,13 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
-import { canonicalRoot, dirname, resolveIncludes } from "./_shared/agent-tree.js";
+import { canonicalRoot, resolveIncludes } from "./_shared/agent-tree.js";
+import { dirname } from "./_shared/repo-path.js";
 
 const KIB = 1024;
 
 export default defineProbe({
   id: "agent.root-budget",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [
     { id: "context", weight: 1 },
     { id: "cost", weight: 0.5 },
@@ -15,23 +16,20 @@ export default defineProbe({
   evidence: ["agent_config", "files"],
 
   rationale: `
-    The root instruction file loads into every session before the agent
-    has read a line of code. Past a few kilobytes it stops being a map and
-    becomes a manual the agent skims, and every rule it holds competes with
-    the task for attention. The field study's well-run roots sit under
-    6 KB and route elsewhere; the 30–50 KB roots are the ones whose own
-    maintainers describe as "nobody reads it all". This probe measures the
-    effective size after \`@include\` lines are resolved, so splitting a
-    fat root into included parts does not hide it.
+    Estimate the canonical root size, including simple @imports. The score bands
+    express a preference for a compact map. Actual startup cost depends on the
+    selected client, working directory, import support and configuration.
   `,
-
   remediation:
-    "Move rules into scoped guides (`src/<area>/AGENTS.md`), skills or `docs/`, and leave a routing table in the root that says where to read for which task. If the repository deliberately keeps a large root and measures it with its own test, waive this probe in `repofit.config.json` with that reason rather than trimming for the score.",
+    "Keep essential commands and task routes easy to find. Move detailed procedures to scoped guides or docs when this improves navigation. Check the client load trace before trimming a useful index.",
 
   async detect(ev) {
     const root = await canonicalRoot(ev.agent_config, ev.files);
     if (!root) return { kind: "na", reason: "no root instruction file" };
     const effective = await resolveIncludes(root.text, dirname(root.file.path), ev.files);
+    ev.coverage?.(
+      `Canonical guide ${root.file.path} is ${root.file.bytes} bytes before include expansion. Check client-specific discovery with repofit guidance.`,
+    );
     return { kind: "magnitude", value: Buffer.byteLength(effective, "utf8"), unit: "bytes" };
   },
 
@@ -48,6 +46,13 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "override-wins",
+      evidence: agentFixture({
+        files: { "AGENTS.md": "r".repeat(10 * KIB), "AGENTS.override.md": "ab" },
+      }),
+      expect: { reading: { kind: "magnitude", value: 2, unit: "bytes" }, score: 100 },
+    },
     {
       name: "no-root",
       evidence: agentFixture({ files: { "src/AGENTS.md": "# nested only\n" } }),

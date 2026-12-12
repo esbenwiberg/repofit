@@ -1,12 +1,12 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { isPointer } from "./_shared/agent-tree.js";
 
-const PROBE_VERSION = "1.1.0";
+const PROBE_VERSION = "1.2.0";
 const MAX_CHARS_PER_FILE = 5_000;
 const MAX_INPUT_CHARS = 20_000;
 
 const RUBRIC = {
-  task: "Judge whether the root agent guidance files of this repository give different agents the same instructions. Only real parallels are shown: files that are symlinks to another guidance file, or that contain nothing but an @include pointer, were excluded because a deterministic probe already verified them. Compare the files shown on what they tell an agent to do; wording may differ, instructions must not.",
+  task: "Compare requirements for equivalent tasks and directories. Cite both file paths and the relevant text for each contradiction. Allow client-specific differences, scope overrides and compatible alternatives. Missing information in excerpts is neutral.",
   criteria: [
     {
       id: "commands-align",
@@ -52,7 +52,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Pick one source of truth for shared repo guidance, then make tool-specific files a symlink to it or a one-line `@AGENTS.md` pointer. Where a harness really needs its own content, keep commands, architecture, commit rules, testing expectations and safety constraints identical to the canonical file.",
+    "Resolve conflicting instructions for the same task and directory. Preserve intentional differences for specific clients. Verify support for imports or links in each client before using them.",
 
   async detect(ev) {
     const guidance = ev.agent_config.guidance;
@@ -80,6 +80,9 @@ export default defineProbe({
     }
 
     const input = sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n");
+    ev.coverage?.(
+      `Compared ${sampled.length} of ${guidance.length} root files, excluding pure pointers and links. Samples limited to ${MAX_CHARS_PER_FILE} characters each.`,
+    );
     const result = await ev.judge.score({
       probeId: "agent.guidance-aligned",
       probeVersion: PROBE_VERSION,

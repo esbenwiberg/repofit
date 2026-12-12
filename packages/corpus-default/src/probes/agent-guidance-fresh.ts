@@ -1,14 +1,14 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { readGuidanceParts } from "./_shared/guidance-content.js";
 
-const PROBE_VERSION = "2.0.0";
+const PROBE_VERSION = "2.1.0";
 const MAX_GUIDANCE_CHARS = 12_000;
 const MAX_TREE_ENTRIES = 200;
 const MAX_DEPENDENCY_NAMES = 150;
 const TEST_FILE_RE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$/;
 
 const RUBRIC = {
-  task: "Score whether the claims in the root agent-instruction file(s) still match the repository. Deterministic probes have already checked that every referenced path, skill and command exists; do not score those. Score only claims that need reading to test: version numbers and tool names against the manifest, the described architecture against the tree summary, and statements about what exists or does not exist ('no tests', 'single package', 'no CI') against the counts given. A claim the snapshot cannot confirm or deny is neutral, not stale.",
+  task: "Compare explicit claims with the manifest, tree and counts supplied. Cite the conflicting file and evidence for each stale claim. Incomplete samples, omission and uncertain status are neutral.",
   criteria: [
     {
       id: "versions-match-manifest",

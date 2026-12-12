@@ -1,8 +1,9 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { incompleteCheck } from "./_shared/command-outcome.js";
 
 export default defineProbe({
   id: "build.clean",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "executed",
   evidence: ["toolchain", "commands"],
@@ -16,7 +17,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Run the build command for your stack and fix the errors until it exits clean. A configured-but-broken build means an agent has no signal on whether its diff still compiles.",
+    "Reproduce the first build failure using the same workspace, dependencies and environment. Fix setup or compilation, then verify that the build produces the expected artifact.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.build;
@@ -24,17 +25,33 @@ export default defineProbe({
       return {
         kind: "na",
         reason:
-          "no build command — declare commands.build in repofit.config.json, or configure a build for your stack (e.g. an npm 'build' script, a [build-system] in pyproject.toml)",
+          ev.toolchain.commandNotes?.build ??
+          "no build command — declare toolchain.commands.build in repofit.config.json, or configure a build for your stack (e.g. an npm 'build' script, a [build-system] in pyproject.toml)",
       };
     }
-    const run = await ev.commands.run({ argv: cmd.argv, timeoutMs: 600_000 });
-    if (run.timedOut) return { kind: "na", reason: "build command timed out" };
-    return { kind: "predicate", value: run.exitCode === 0 };
+    const run = await ev.commands.run({
+      argv: cmd.argv,
+      killProcessGroup: true,
+      timeoutMs: 600_000,
+    });
+    const failure = incompleteCheck("build", run);
+    if (failure) return failure;
+    return run.exitCode === 0
+      ? { kind: "predicate", value: true }
+      : { kind: "predicate", value: false, detail: `build exited ${run.exitCode}` };
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "command-timed-out",
+      evidence: {
+        toolchain: { commands: { build: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: true }],
+      },
+      expect: { reading: { kind: "error", error: "build command timed out" }, score: null },
+    },
     {
       name: "no-build-command",
       evidence: { toolchain: { primary: null } },
@@ -42,7 +59,7 @@ export default defineProbe({
         reading: {
           kind: "na",
           reason:
-            "no build command — declare commands.build in repofit.config.json, or configure a build for your stack (e.g. an npm 'build' script, a [build-system] in pyproject.toml)",
+            "no build command — declare toolchain.commands.build in repofit.config.json, or configure a build for your stack (e.g. an npm 'build' script, a [build-system] in pyproject.toml)",
         },
         score: null,
       },
@@ -73,7 +90,7 @@ export default defineProbe({
         },
         commands: [{ argv: ["go", "build", "./..."], exitCode: 1, durationMs: 1000 }],
       },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: { reading: { kind: "predicate", value: false, detail: "build exited 1" }, score: 0 },
     },
   ],
 });

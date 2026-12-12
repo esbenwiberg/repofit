@@ -1,11 +1,15 @@
 import path from "node:path";
 import type { InventoryItem } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { agentFixture } from "./_shared/agent-evidence-fixture.js";
+import { movedHint } from "./_shared/repo-path.js";
 
 const DOC_SOURCES: RegExp[] = [
   /^README\.md$/i,
   /^CLAUDE\.md$/,
-  /^AGENTS\.md$/,
+  /^AGENTS(?:\.override)?\.md$/,
+  /^\.claude\/CLAUDE\.md$/,
+  /^GEMINI\.md$/,
   /^CONTRIBUTING\.md$/i,
   /^docs\//i,
   /^specs\//i,
@@ -29,7 +33,7 @@ function isDocSource(p: string): boolean {
 
 export default defineProbe({
   id: "docs.links-resolved",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["files", "size_stats"],
@@ -49,9 +53,9 @@ export default defineProbe({
 
   async detect(ev) {
     const allPaths = ev.size_stats.files.map((f) => f.path);
-    const fileSet = new Set(allPaths);
+    const fileSet = new Set(ev.size_stats.trackedPaths ?? allPaths);
     const dirSet = new Set<string>();
-    for (const p of allPaths) {
+    for (const p of fileSet) {
       const parts = p.split("/");
       for (let i = 1; i < parts.length; i++) {
         dirSet.add(parts.slice(0, i).join("/"));
@@ -80,12 +84,15 @@ export default defineProbe({
           .replace(/\/+$/, "");
         if (resolved.startsWith("..")) continue;
         if (fileSet.has(resolved) || dirSet.has(resolved)) continue;
+        const present = ev.files.has(resolved);
         const offset = m.index ?? 0;
         const line = (raw.slice(0, offset).match(/\n/g)?.length ?? 0) + 1;
         items.push({
           location: { path: docPath, range: { startLine: line } },
           severity: "warn",
-          message: `broken link → ${href}`,
+          message: present
+            ? `local target exists outside the tracked inventory → ${href}. Check whether it belongs in version control.`
+            : `broken link → ${href}${movedHint(resolved, fileSet)}`,
         });
       }
     }
@@ -106,6 +113,25 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "moved-doc",
+      evidence: agentFixture({
+        files: { "AGENTS.override.md": "[guide](docs/setup.md)", "guide/setup.md": "contents" },
+      }),
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "AGENTS.override.md", range: { startLine: 1 } },
+              severity: "warn",
+              message: "broken link → docs/setup.md. Possible destination: guide/setup.md",
+            },
+          ],
+        },
+        score: 80,
+      },
+    },
     {
       name: "no-doc-sources",
       evidence: {

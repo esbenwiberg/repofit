@@ -19,6 +19,7 @@ export type CommentsOptions = {
   cwd: string;
   paths?: string[];
   base?: string;
+  focused?: boolean;
   write?: boolean;
   json?: boolean;
 };
@@ -168,7 +169,9 @@ export async function comments(
       const text = decode.decode(source.bytes);
       const oid = base?.blobs.get(base.moved.get(path) ?? path);
       const previous = oid ? await oldSource(root, oid, source.bytes) : undefined;
-      const found = inspectComments(path, text, previous);
+      const found = inspectComments(path, text, previous).filter(
+        (f) => !opts.focused || f.fix.kind === "edit" || f.fix.strategy === "enforce-policy",
+      );
       scanned++;
       findings.push(...found);
       const count = opts.write ? found.filter((finding) => finding.fix.kind === "edit").length : 0;

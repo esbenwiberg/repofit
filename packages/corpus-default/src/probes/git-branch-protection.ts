@@ -2,25 +2,26 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
 export default defineProbe({
   id: "git.branch-protection",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "safety", weight: 1 }],
   tier: "executed",
   evidence: ["github_api"],
 
   rationale: `
-    External-tier stub. Reports whether the default branch on the
-    GitHub remote has branch protection enabled. Needs a GitHub
-    remote and a GITHUB_TOKEN (or GH_TOKEN); otherwise N/A. First
-    external-tier probe — proves the contract, not every corner case.
+    Inspects classic GitHub branch protection and active rulesets on the default branch. The reading summarizes the visible requirements. Limited access can leave parts of the policy unknown.
   `,
 
   remediation:
-    "Enable branch protection on your default branch. GitHub: repo → Settings → Branches → 'Add rule' for `main`. Require: at least one approving review, status checks (CI) green, linear history. This prevents direct pushes to main and is the gate that keeps agent-generated PRs from going in unreviewed.",
+    "Configure branch protection or an active ruleset on your default branch. Require reviews and the status checks that verify changes. Confirm bypass permissions match project policy.",
 
   async detect(ev) {
     const result = await ev.github_api.branchProtection();
     if (result.kind === "unavailable") return { kind: "na", reason: result.reason };
-    return { kind: "predicate", value: result.kind === "protected" };
+    return {
+      kind: "predicate",
+      value: result.kind === "protected",
+      ...(result.detail ? { detail: result.detail } : {}),
+    };
   },
 
   score: { kind: "predicate", direction: "positive" },

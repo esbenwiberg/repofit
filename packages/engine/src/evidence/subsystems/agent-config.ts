@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile, readlink, stat } from "node:fs/promises";
+import { readdir, readFile, readlink, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { dirname, normalize as normalizePosix } from "node:path/posix";
 import type {
@@ -14,10 +14,14 @@ import type {
 } from "../../sdk/types.js";
 import { countLines } from "../../util/count-lines.js";
 import { listTrackedEntries } from "../../util/git.js";
+import { projectFile } from "./files.js";
 
 export const GUIDANCE_CANDIDATES = [
   "CLAUDE.md",
   "AGENTS.md",
+  "AGENTS.override.md",
+  ".claude/CLAUDE.md",
+  ".claude/AGENTS.md",
   "GEMINI.md",
   ".cursorrules",
   ".aider.conf.yml",
@@ -32,14 +36,19 @@ const WALK_SKIP = new Set(["node_modules", ".git", "dist", "build", "target", "v
 const MAX_LINK_HOPS = 8;
 const SYMLINK_MODE = "120000";
 
-const INSTRUCTION_BASENAMES = new Set(["agents.md", "claude.md", "gemini.md"]);
+const INSTRUCTION_BASENAMES = new Set([
+  "agents.md",
+  "agents.override.md",
+  "claude.md",
+  "gemini.md",
+]);
 const INSTRUCTION_PATTERNS: readonly RegExp[] = [
   /(^|\/)\.cursorrules$/,
   /(^|\/)\.aider\.conf\.yml$/,
   /(^|\/)\.github\/copilot-instructions\.md$/,
   /(^|\/)\.github\/instructions\/[^/]+\.md$/,
   /(^|\/)\.cursor\/rules\/[^/]+\.mdc?$/,
-  /(^|\/)\.claude\/rules\/[^/]+\.md$/,
+  /(^|\/)\.(?:agents|claude)\/rules\/.+\.md$/,
 ];
 const HARNESS_CONFIG_PATTERNS: readonly RegExp[] = [
   /(^|\/)\.claude\/settings(\.[^/]+)?\.json$/,
@@ -73,7 +82,7 @@ export type AgentConfigSnapshot = {
 
 export const agentConfigSubsystem = {
   async gather(ctx: GatherContext): Promise<AgentConfigEvidence> {
-    const root = ctx.cwd;
+    const root = await realpath(ctx.cwd);
     const guidance = await readRootGuidance(root);
 
     const tracked = await listTrackedEntries(root);
@@ -95,9 +104,14 @@ export const agentConfigSubsystem = {
     );
     const tree = buildTree(entries, links);
 
+    const settings = readablePath(tree, ".gemini/settings.json");
+    const configuredNames = geminiFileNames(
+      settings ? await readContentFromDisk(root, settings) : null,
+    );
     const toRead = new Set<string>();
     for (const e of entries) {
-      if (!isCandidatePath(e.path)) continue;
+      if (!isCandidatePath(e.path) && !configuredNames.includes(e.path.split("/").at(-1) ?? ""))
+        continue;
       const real = readablePath(tree, e.path);
       if (real !== null) toRead.add(real);
     }
@@ -123,13 +137,20 @@ export const agentConfigSubsystem = {
 export function classifyAgentConfig(snapshot: AgentConfigSnapshot): AgentConfigEvidence {
   const tree = buildTree(snapshot.entries, snapshot.links);
   const reader: Reader = { tree, contents: snapshot.contents };
-  const present = new Set(snapshot.guidance.map((g) => g.path));
+  const named = geminiFileNames(readContent(reader, ".gemini/settings.json"));
+  const instructionFiles = gatherInstructionFiles(reader, named);
+  const guidance = [...snapshot.guidance];
+  for (const { path, bytes, lines } of instructionFiles) {
+    if (named.includes(path) && bytes && !guidance.some((g) => g.path === path))
+      guidance.push({ path, bytes, lines });
+  }
+  const present = new Set(guidance.map((g) => g.path));
   return {
-    guidance: snapshot.guidance,
+    guidance,
     has(path: string): boolean {
       return present.has(path);
     },
-    instructionFiles: gatherInstructionFiles(reader),
+    instructionFiles,
     skills: gatherSkills(reader),
     harnessConfig: gatherHarnessConfig(reader),
     source: snapshot.source,
@@ -148,10 +169,11 @@ type Reader = { tree: Tree; contents: Map<string, Content> };
 async function readRootGuidance(root: string): Promise<GuidanceFile[]> {
   const found = await Promise.all(
     GUIDANCE_CANDIDATES.map(async (name): Promise<GuidanceFile | null> => {
-      const full = join(root, name);
       try {
-        const [s, content] = await Promise.all([stat(full), readFile(full, "utf8")]);
-        return { path: name, bytes: s.size, lines: countLines(content) };
+        const file = await projectFile(root, name);
+        if (!file) return null;
+        const content = await readFile(file.full, "utf8");
+        return { path: name, bytes: file.size, lines: countLines(content) };
       } catch {
         return null;
       }
@@ -270,11 +292,10 @@ function readablePath(tree: Tree, path: string): string | null {
 export type Content = { bytes: number; text: string; sha256: string };
 
 async function readContentFromDisk(root: string, path: string): Promise<Content | null> {
-  const full = join(root, path);
   try {
-    const s = await stat(full);
-    if (!s.isFile()) return null;
-    return contentOf(await readFile(full), s.size);
+    const file = await projectFile(root, path);
+    if (!file) return null;
+    return contentOf(await readFile(file.full), file.size);
   } catch {
     return null;
   }
@@ -308,10 +329,27 @@ function isInstructionPath(path: string): boolean {
   return INSTRUCTION_PATTERNS.some((re) => re.test(path));
 }
 
-function gatherInstructionFiles(reader: Reader): InstructionFile[] {
+// Limit repository-configured context discovery to Markdown basenames. Never read arbitrary paths from settings.
+export function geminiNames(json: unknown): string[] {
+  const name = (json as { context?: { fileName?: unknown } } | null)?.context?.fileName;
+  return (Array.isArray(name) ? name : [name]).filter(
+    (n): n is string => typeof n === "string" && /^[a-z0-9_.-]+\.md$/i.test(n),
+  );
+}
+
+function geminiFileNames(content: Content | null): string[] {
+  if (!content) return [];
+  try {
+    return geminiNames(JSON.parse(content.text));
+  } catch {
+    return [];
+  }
+}
+
+function gatherInstructionFiles(reader: Reader, named: string[]): InstructionFile[] {
   const { tree } = reader;
   const files = tree.entries
-    .filter((e) => isInstructionPath(e.path))
+    .filter((e) => isInstructionPath(e.path) || named.includes(e.path.split("/").at(-1) ?? ""))
     .map((e): InstructionFile => {
       const link = e.isLink ? linkInfo(tree, e.path) : null;
       const content = readContent(reader, e.path);
@@ -324,6 +362,7 @@ function gatherInstructionFiles(reader: Reader): InstructionFile[] {
         sha256: content?.sha256 ?? EMPTY_SHA256,
         link,
         includes: parseIncludes(text),
+        ...(text.length > 0 && !text.trim() ? { blank: true } : {}),
       };
     });
   return files.sort((a, b) => a.path.localeCompare(b.path));
@@ -469,7 +508,9 @@ function gatherSkills(reader: Reader): SkillFile[] {
 function hasFilesUnder(tree: Tree, dir: string): boolean {
   if (!tree.dirs.has(dir)) return false;
   const prefix = `${dir}/`;
-  for (const p of tree.paths) if (p.startsWith(prefix)) return true;
+  for (const p of tree.paths)
+    if (p.startsWith(prefix) && !/(?:^|\/)(?:README(?:\.md)?|\.gitkeep|\.gitignore)$/i.test(p))
+      return true;
   return false;
 }
 

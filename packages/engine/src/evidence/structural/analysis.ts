@@ -1,8 +1,8 @@
 import { candidateFindings, groupPackets, judgePackets } from "./discovery.js";
-import { runExperiments } from "./experiments.js";
+import { runExperiments, snapshotBlocker } from "./experiments.js";
 import { buildIndex, loadIndex } from "./indexer.js";
 import { assessPolicies, discoverBypasses, loadPolicy } from "./policies.js";
-import { assessReadiness } from "./readiness.js";
+import { assessReadiness, observeSmoke } from "./readiness.js";
 import {
   type AnalysisOptions,
   type AnalysisReport,
@@ -28,8 +28,18 @@ export async function analyzeRepository(
   const findings = options.judge
     ? await judgePackets(grouped.packets, options.judge)
     : candidateFindings(grouped.packets);
+  const blocker =
+    declaration.policy?.experiments?.length && !options.experiment
+      ? await snapshotBlocker(cwd)
+      : undefined;
+  if (options.smoke) await observeSmoke(cwd, readiness);
   return {
     version: 1,
+    coverage: {
+      ...index.coverage,
+      omittedGroups: grouped.omittedGroups,
+      ...(blocker ? { snapshotBlocker: blocker } : {}),
+    },
     advisory: true,
     versions: {
       index: INDEX_VERSION,
@@ -50,7 +60,7 @@ export async function analyzeRepository(
             executed: false,
             acceptsLegitimate: null,
             rejectsInvalid: null,
-            reason: "Not run: explicit analyze --experiment required.",
+            reason: blocker ?? "Not run: explicit analyze --experiment required.",
             executions: [],
           })),
     },

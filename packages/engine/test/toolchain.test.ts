@@ -394,3 +394,83 @@ describe("toolchain subsystem — gather end-to-end", () => {
     expect(ev.commands.build?.argv).toEqual(["python", "-m", "build"]);
   });
 });
+
+describe("verification command selection", () => {
+  function node(scripts: Record<string, string>, packageManager?: string) {
+    const i = emptyInputs();
+    i.node = { ...i.node, present: true, raw: { packageManager }, scripts };
+    return i;
+  }
+
+  test.each(["pnpm", "yarn", "bun"])("uses declared %s for checks and secret scans", (manager) => {
+    const inputs = node(
+      {
+        "test:agent": "playwright test",
+        "test:unit": "vitest run",
+        "secrets:scan": "gitleaks dir --redact .",
+      },
+      `${manager}@1`,
+    );
+    const result = resolve({ cwd: "/tmp/nope" }, inputs);
+    expect(result.commands.test?.argv).toEqual([manager, "run", "test:unit"]);
+    expect(result.commandNotes?.test).toContain("test:agent");
+    expect(result.commands.secrets?.argv).toEqual([manager, "run", "secrets:scan"]);
+  });
+
+  test("prefers an explicit command even without a detected stack", () => {
+    const commands = {
+      test: ["custom", "test"],
+      secrets: ["scanner"],
+      format: ["formatter", "--check"],
+    };
+    const result = resolve({ cwd: "/tmp/nope", toolchain: { commands } }, emptyInputs());
+    for (const [phase, argv] of Object.entries(commands))
+      expect(result.commands[phase as keyof typeof commands]).toEqual({ source: "explicit", argv });
+  });
+
+  test("skips browser suites behind lifecycle hooks and aliases", () => {
+    const result = resolve(
+      { cwd: "/tmp/nope" },
+      node({
+        "test:agent": "npm run suite",
+        suite: "playwright test",
+        pretest: "cypress run",
+        test: "vitest run",
+      }),
+    );
+    expect(result.commands.test).toBeNull();
+    expect(result.commandNotes?.test).toContain("browser");
+  });
+
+  test("does not auto-select writing format and lint scripts", () => {
+    for (const scripts of [
+      { format: "prettier --write ." },
+      { "format:check": "biome format --write ." },
+      { "format:check": "npm run format", format: "prettier --write ." },
+      { "format:check": "prettier --check .", "preformat:check": "biome check --fix" },
+    ]) {
+      const result = resolve({ cwd: "/tmp/nope" }, node({ ...scripts, lint: "eslint . --fix" }));
+      expect(result.commands.format).toBeNull();
+      expect(result.commandNotes?.format).toContain("toolchain.commands.format");
+      expect(result.commands.lint).toBeNull();
+    }
+  });
+
+  test("uses one owning lockfile and avoids downloading an absent compiler", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "repofit-locks-"));
+    try {
+      writeFileSync(join(cwd, "pnpm-lock.yaml"), "");
+      writeFileSync(join(cwd, "tsconfig.json"), "{}");
+      const inputs = node({ lint: "eslint ." });
+      expect(resolve({ cwd }, inputs).commands.lint?.argv).toEqual(["pnpm", "run", "lint"]);
+      expect(resolve({ cwd }, inputs).commands.typecheck).toBeNull();
+      writeFileSync(join(cwd, "yarn.lock"), "");
+      expect(resolve({ cwd }, inputs).commands.lint).toBeNull();
+      expect(resolve({ cwd }, node({ lint: "eslint ." }, "yarn@4")).commands.lint?.argv[0]).toBe(
+        "yarn",
+      );
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});

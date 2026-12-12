@@ -28,9 +28,13 @@ function versionMismatches(
   baselinePins: CorpusPin[],
 ): Drift["corpusVersionMismatches"] {
   const mismatches: Drift["corpusVersionMismatches"] = [];
-  const pin = baselinePins.find((p) => p.package === corpus.name);
-  if (pin && pin.version !== corpus.version) {
-    mismatches.push({ package: corpus.name, baseline: pin.version, current: corpus.version });
+  for (const source of corpus.sources?.length
+    ? corpus.sources
+    : [{ package: corpus.name, version: corpus.version }]) {
+    const pin = baselinePins.find((p) => p.package === source.package);
+    if (pin && pin.version !== source.version) {
+      mismatches.push({ package: source.package, baseline: pin.version, current: source.version });
+    }
   }
   return mismatches;
 }

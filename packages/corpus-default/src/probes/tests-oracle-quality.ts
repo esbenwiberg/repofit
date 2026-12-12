@@ -1,13 +1,8 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { discoverTests, testExcerpts } from "./_shared/test-discovery.js";
+import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "1.0.0";
-const MAX_TEST_FILES = 6;
-const MAX_CHARS_PER_TEST = 2_500;
-const MAX_INPUT_CHARS = 18_000;
-
-const TEST_FILE = /(?:\.test\.|\.spec\.|__tests__|^tests?\/|^e2e\/)/i;
-const SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|cs|go|rs|java|kt)$/i;
-const SKIP_DIRS = /(?:^|\/)(?:node_modules|dist|build|coverage|\.next|\.nuxt|out|target|bin|obj)\//;
+const PROBE_VERSION = "1.1.0";
 
 const RUBRIC = {
   task: "Judge whether this repository's tests act as useful oracles for a coding agent, rather than merely pleasing reviewers with superficial coverage.",
@@ -54,36 +49,18 @@ export default defineProbe({
     "Strengthen tests around behavior and contracts: assert outputs and state, cover edge/failure cases, keep mocks at boundaries, and add regression tests that would fail for the bug or requirement being addressed. Avoid assertion-free smoke tests, pure snapshot tests, and tests that only assert mock calls.",
 
   async detect(ev) {
-    const testPaths = ev.size_stats.files
-      .map((f) => f.path)
-      .filter((p) => SOURCE_FILE.test(p) && TEST_FILE.test(p) && !SKIP_DIRS.test(`/${p}`))
-      .sort();
+    const testPaths = discoverTests(ev.size_stats.files);
 
     if (testPaths.length === 0) {
       return { kind: "na", reason: "no test files detected" };
     }
 
-    const sampled: { path: string; text: string }[] = [];
-    let totalChars = 0;
-    for (const p of testPaths) {
-      if (sampled.length >= MAX_TEST_FILES) break;
-      const text = await ev.files.readText(p);
-      if (!text) continue;
-      const slice = text.slice(0, MAX_CHARS_PER_TEST);
-      sampled.push({ path: p, text: slice });
-      totalChars += slice.length;
-      if (totalChars >= MAX_INPUT_CHARS) break;
-    }
-
-    if (sampled.length === 0) {
-      return { kind: "na", reason: "test files declared but unreadable" };
-    }
-
-    const input = sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n");
+    const sample = await testExcerpts(ev.files, testPaths);
+    if (!sample) return { kind: "na", reason: "test files declared but unreadable" };
     const result = await ev.judge.score({
       probeId: "tests.oracle-quality",
       probeVersion: PROBE_VERSION,
-      input,
+      input: sample.input,
       rubric: RUBRIC,
     });
 
@@ -91,7 +68,7 @@ export default defineProbe({
       kind: "judge",
       score: result.score,
       perCriterion: result.perCriterion,
-      rationale: result.rationale,
+      rationale: `${sample.coverage}. ${result.rationale}`,
       model: result.model,
     };
   },
@@ -99,6 +76,11 @@ export default defineProbe({
   score: { kind: "judge" },
 
   fixtures: [
+    weakEvidence(
+      { "tests/login.ts": 'test("login",()=>{expect(true).toBe(true)})' },
+      "Sampled 1 of 1 test file",
+      "A constant assertion cannot reject a regression.",
+    ),
     {
       name: "no-tests",
       evidence: {
@@ -146,7 +128,8 @@ export default defineProbe({
             "mock-discipline": 80,
             "review-resistance": 80,
           },
-          rationale: "Tests assert behavior and failure cases without over-mocking.",
+          rationale:
+            "Sampled 1 of 1 test file. Tests assert behavior and failure cases without over-mocking.",
           model: "fixture",
         },
         score: 80,

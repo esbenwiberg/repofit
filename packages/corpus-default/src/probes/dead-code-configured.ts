@@ -1,4 +1,5 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { shellCommands, workflowFixture, workflowSteps, yamlMapping } from "./_shared/workflows.js";
 
 const NODE_DEAD_CODE_TOOLS = ["knip", "ts-prune", "depcheck", "unimported", "madge"];
 
@@ -15,29 +16,30 @@ const NODE_CONFIG_FILES = [
   ".unimportedrc.json",
 ];
 
-const NODE_SCRIPT_HINTS = [
-  /\bknip\b/,
-  /\bts-prune\b/,
-  /\bdepcheck\b/,
-  /\bunimported\b/,
-  /\bmadge\b/,
-];
+const NODE_SCRIPT_HINTS = [/^(?:knip|ts-prune|depcheck|unimported|madge)\b/m];
 
-const PY_DEAD_CODE_HINTS = [/\bvulture\b/i, /\bdeptry\b/i, /\bunimport\b/i];
+const PY_DEAD_CODE_HINTS = [/^(?:python3?\s+-m\s+)?(?:vulture|deptry|unimport)\b/im];
 
-const RUST_DEAD_CODE_HINTS = [/\bcargo[-\s]machete\b/i, /\bcargo[-\s]udeps\b/i];
+const RUST_DEAD_CODE_HINTS = [/^cargo[-\s](?:machete|udeps)\b/im];
 
-const GO_DEAD_CODE_HINTS = [
-  /linters-settings:[\s\S]*\b(?:unused|deadcode|unparam)\b/i,
-  /\bstaticcheck\b/i,
-  /\bdeadcode\s+/i,
-];
+function unusedEnabled(raw: string): boolean {
+  const config = yamlMapping(raw);
+  const fields = config?.linters;
+  if (!fields || typeof fields !== "object") return false;
+  const { enable, disable } = fields as Record<string, unknown>;
+  return (
+    Array.isArray(enable) &&
+    ["unused", "unparam"].some(
+      (name) => enable.includes(name) && !(Array.isArray(disable) && disable.includes(name)),
+    )
+  );
+}
 
 const DOTNET_DEAD_CODE_HINTS = [/\broslynator\b/i, /\bjb\s+inspectcode\b/i, /\bIDE005[12]\b/];
 
 export default defineProbe({
   id: "dead.code-configured",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["node_package", "files", "size_stats", "ci_workflows"],
@@ -56,7 +58,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add a dead-code detector. Node/TS: `npm i -D knip` then `npx knip` (or `ts-prune`, `depcheck`). Python: `pip install vulture` and add `vulture src/` to CI, or `deptry .` for unused dependencies. Rust: `cargo install cargo-machete` for unused deps. Go: enable `unused`, `deadcode`, `unparam` in `.golangci.yml`. .NET: enable Roslynator or the built-in IDE0051/IDE0052 analyzers in `.editorconfig`. Wire whatever you pick into CI so dead code can't accumulate silently.",
+    "Add a dead-code detector. Node/TS: `npm i -D knip` then `npx knip` (or `ts-prune`, `depcheck`). Python: `pip install vulture` and add `vulture src/` to CI, or `deptry .` for unused dependencies. Rust: `cargo install cargo-machete` for unused deps. Go: enable `unused` or `unparam` under `linters.enable` in `.golangci.yml`. .NET: enable Roslynator or the built-in IDE0051/IDE0052 analyzers in `.editorconfig`. Wire whatever you pick into CI so dead code can't accumulate silently.",
 
   async detect(ev) {
     if (ev.node_package.present) {
@@ -65,7 +67,9 @@ export default defineProbe({
         ...ev.node_package.devDependencies,
       };
       const hasDep = NODE_DEAD_CODE_TOOLS.some((name) => name in deps);
-      const scriptsBlob = Object.values(ev.node_package.scripts).join("\n");
+      const scriptsBlob = Object.values(ev.node_package.scripts)
+        .flatMap((text) => shellCommands(text).commands)
+        .join("\n");
       const hasScript = NODE_SCRIPT_HINTS.some((p) => p.test(scriptsBlob));
       const hasConfig = NODE_CONFIG_FILES.some((path) => ev.files.has(path));
       if (hasDep && (hasScript || hasConfig)) return { kind: "predicate", value: true };
@@ -82,8 +86,12 @@ export default defineProbe({
     const hasRust = allPaths.some((p) => /(?:^|\/)Cargo\.toml$/i.test(p));
     const hasDotnet = allPaths.some((p) => /\.(?:cs|fs|vb)proj$/i.test(p));
 
-    const ciBlob = ev.ci_workflows.workflows.map((w) => w.raw).join("\n");
+    const ciBlob = workflowSteps(ev.ci_workflows)
+      .steps.flatMap((s) => s.commands)
+      .join("\n");
 
+    if (ev.node_package.present && NODE_SCRIPT_HINTS.some((p) => p.test(ciBlob)))
+      return { kind: "predicate", value: true };
     if (hasPy && PY_DEAD_CODE_HINTS.some((p) => p.test(ciBlob))) {
       return { kind: "predicate", value: true };
     }
@@ -95,7 +103,7 @@ export default defineProbe({
         (await ev.files.readText(".golangci.yml")) ??
         (await ev.files.readText(".golangci.yaml")) ??
         "";
-      if (GO_DEAD_CODE_HINTS.some((p) => p.test(`${ciBlob}\n${golangciRaw}`))) {
+      if (unusedEnabled(golangciRaw) || /^staticcheck\b/m.test(ciBlob)) {
         return { kind: "predicate", value: true };
       }
     }
@@ -116,6 +124,33 @@ export default defineProbe({
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "installation-does-not-run-a-check",
+      evidence: {
+        node_package: { present: true, scripts: { setup: "npm install --save-dev knip" } },
+        size_stats: { files: [{ path: "pyproject.toml" }] },
+        ci_workflows: {
+          workflows: [{ path: "ci.yml", raw: workflowFixture("run: pip install vulture") }],
+        },
+      },
+      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+    },
+    {
+      name: "go-unused-v2",
+      evidence: {
+        size_stats: { files: [{ path: "go.mod" }] },
+        files: { ".golangci.yml": "version: '2'\nlinters:\n  enable: [unused]" },
+      },
+      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+    },
+    {
+      name: "go-disabled-unused",
+      evidence: {
+        size_stats: { files: [{ path: "go.mod" }] },
+        files: { ".golangci.yml": "linters:\n  disable: [unused]" },
+      },
+      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+    },
     {
       name: "no-manifest",
       evidence: {
@@ -179,7 +214,9 @@ export default defineProbe({
         },
         ci_workflows: {
           present: true,
-          workflows: [{ path: ".github/workflows/ci.yml", raw: "run: vulture src/" }],
+          workflows: [
+            { path: ".github/workflows/ci.yml", raw: workflowFixture("run: vulture src/") },
+          ],
         },
       },
       expect: { reading: { kind: "predicate", value: true }, score: 100 },
@@ -197,7 +234,9 @@ export default defineProbe({
         },
         ci_workflows: {
           present: true,
-          workflows: [{ path: ".github/workflows/ci.yml", raw: "run: cargo machete" }],
+          workflows: [
+            { path: ".github/workflows/ci.yml", raw: workflowFixture("run: cargo machete") },
+          ],
         },
       },
       expect: { reading: { kind: "predicate", value: true }, score: 100 },
@@ -230,7 +269,9 @@ export default defineProbe({
         },
         ci_workflows: {
           present: true,
-          workflows: [{ path: ".github/workflows/ci.yml", raw: "run: roslynator analyze" }],
+          workflows: [
+            { path: ".github/workflows/ci.yml", raw: workflowFixture("run: roslynator analyze") },
+          ],
         },
       },
       expect: { reading: { kind: "predicate", value: true }, score: 100 },

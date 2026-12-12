@@ -56,13 +56,17 @@ async function anyMatchInFiles(
  * runner exists.
  */
 export async function detectTestRunner(ev: EvidenceMap): Promise<Reading> {
+  if (ev.toolchain.commands.test?.source === "explicit") return { kind: "predicate", value: true };
   if (ev.node_package.present) {
     const hasRunnerDep = NODE_RUNNERS.some((r) => r in ev.node_package.devDependencies);
-    const testScript = ev.node_package.scripts.test;
-    const hasTestScript =
-      typeof testScript === "string" &&
-      testScript.trim().length > 0 &&
-      testScript !== NODE_DEFAULT_TEST_SCRIPT;
+    const hasTestScript = ["test", "test:unit", "test:agent", "test:smoke", "test:fast"].some(
+      (name) => {
+        const script = ev.node_package.scripts[name]?.trim();
+        return (
+          !!script && script !== NODE_DEFAULT_TEST_SCRIPT && !/no test specified/i.test(script)
+        );
+      },
+    );
     if (hasRunnerDep || hasTestScript) return { kind: "predicate", value: true };
   }
 

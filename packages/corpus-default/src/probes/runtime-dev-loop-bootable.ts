@@ -1,6 +1,8 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { commandSignals } from "./_shared/command-signals.js";
+import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "1.0.0";
+const PROBE_VERSION = "1.2.0";
 const MAX_README_CHARS = 6_000;
 const MAX_INPUT_CHARS = 14_000;
 
@@ -58,22 +60,22 @@ const README_SECTION =
   /^#+\s+(?:development|running locally|getting started|quickstart|setup|local dev|run|usage)/im;
 
 const RUBRIC = {
-  task: "Judge whether a coding agent landing in this repo can (a) get a working environment with one or two commands, (b) have sample data so the app does something interesting, and (c) verify its own changes — without having to ask a human.",
+  task: "Infer whether the documented workflow is reproducible. Nothing has been booted or verified. Judge the relevant service, library or CLI workflow and explicitly identify assumptions.",
   criteria: [
     {
       id: "bootable",
       description:
-        "Is there a one-or-two-command path to a running app? `docker compose up`, `npm run dev`, `make dev`, a devcontainer, or a documented sequence the agent can follow. A README that says 'set up your env, install deps, configure the database' without naming the commands scores low.",
+        "Does the project give exact setup and run commands for the relevant workflow? A CLI invocation or library example can be sufficient.",
     },
     {
       id: "has-data",
       description:
-        "Once running, does the app have *something* in it? Seed scripts, fixtures, sample data, examples, or a demo mode. An empty app with no data lets the agent boot it but not see whether anything works.",
+        "Are required inputs available through safe sample data, fixtures or example arguments? Give full credit if data setup is unnecessary.",
     },
     {
       id: "self-verifies",
       description:
-        "Can the agent confirm its own change worked without asking a human — a smoke test, e2e suite, health endpoint, or a documented manual check (curl this URL, click this button)? 'Run the tests and call me' is the floor; integration/e2e checks score higher.",
+        "Can an agent check an expected result and clean up afterward? Accept an example with expected output and exit code, a targeted contract test or a seeded service flow.",
     },
     {
       id: "documented",
@@ -114,6 +116,17 @@ function findHealthScripts(scripts: Record<string, string>): string[] {
   return Object.keys(scripts).filter((name) => HEALTH_HINTS.some((h) => name.includes(h)));
 }
 
+function setupExcerpt(readme: string) {
+  if (readme.length <= MAX_README_CHARS) return readme;
+  const section =
+    /^#+\s+(?:development|running locally|local dev|build|smoke(?: test)?|verification)\b/im.exec(
+      readme,
+    );
+  if (!section || section.index < MAX_README_CHARS / 2) return readme.slice(0, MAX_README_CHARS);
+  const opening = readme.slice(0, MAX_README_CHARS / 2);
+  return `${opening}\n[...]\n${readme.slice(section.index)}`.slice(0, MAX_README_CHARS);
+}
+
 export default defineProbe({
   id: "runtime.dev-loop-bootable",
   version: PROBE_VERSION,
@@ -124,18 +137,10 @@ export default defineProbe({
   tier: "reasoned",
   evidence: ["files", "size_stats", "node_package", "agent_config", "judge"],
 
-  rationale: `
-    The biggest jump in agent productivity comes when the agent can run
-    the app, see its change take effect, and verify it. A repo without a
-    bootable dev loop forces the agent to write code blind, hoping the
-    tests cover what matters. This probe gathers the static signals — boot
-    files (compose, devcontainer, Makefile), dev/start scripts, sample
-    data, health/smoke/e2e tests, and documented setup — and asks an LLM
-    whether they compose into a story an agent could follow alone.
-  `,
-
+  rationale:
+    "Review available setup, sample inputs, smoke checks and documentation for a repeatable local workflow. This is a static inference without a live boot.",
   remediation:
-    "Give the agent a one-or-two-command path to a running app: `docker compose up`, `npm run dev`, `make dev`, or a devcontainer. Ship seed data or fixtures so the app does something interesting on first boot. Provide a smoke test, e2e suite, or health endpoint to self-verify changes. Document the loop in README under '## Development' or '## Running locally'.",
+    "Document one reproducible smoke check. For a CLI or library show example input, expected output and failure behavior. For a service include isolated setup, seed data, an observable result and cleanup. Verify the steps in a fresh checkout.",
 
   async detect(ev) {
     const allPaths = ev.size_stats.files.map((f) => f.path);
@@ -153,7 +158,7 @@ export default defineProbe({
       (await ev.files.readText("docs/CONTRIBUTING.md"));
 
     const readmeHasDevSection = readme ? README_SECTION.test(readme) : false;
-    const readmeSlice = readme ? readme.slice(0, MAX_README_CHARS) : "";
+    const readmeSlice = readme ? setupExcerpt(readme) : "";
 
     if (
       bootFilesFound.length === 0 &&
@@ -173,7 +178,7 @@ export default defineProbe({
     if (devScripts.length === 0) {
       lines.push("(none)");
     } else {
-      for (const s of devScripts) lines.push(`${s.name}: ${s.body}`);
+      for (const s of devScripts) lines.push(`${s.name}: ${commandSignals(s.body)}`);
     }
     lines.push("", "# Sample-data / fixture indicators (paths)");
     lines.push(dataHints.length === 0 ? "(none detected)" : dataHints.join("\n"));
@@ -197,7 +202,7 @@ export default defineProbe({
       kind: "judge",
       score: result.score,
       perCriterion: result.perCriterion,
-      rationale: result.rationale,
+      rationale: `Inferred from setup and documentation. ${result.rationale}`,
       model: result.model,
     };
   },
@@ -205,6 +210,11 @@ export default defineProbe({
   score: { kind: "judge" },
 
   fixtures: [
+    weakEvidence(
+      { "README.md": "## Getting started\nAsk a maintainer for setup details." },
+      "Inferred from setup and documentation",
+      "Setup requires undocumented steps.",
+    ),
     {
       name: "no-signals",
       evidence: {
@@ -260,7 +270,8 @@ export default defineProbe({
             "self-verifies": 80,
             documented: 80,
           },
-          rationale: "Compose + dev script + fixtures + e2e — full loop.",
+          rationale:
+            "Inferred from setup and documentation. Compose + dev script + fixtures + e2e — full loop.",
           model: "fixture",
         },
         score: 80,

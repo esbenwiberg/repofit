@@ -1,39 +1,56 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
-const CANONICAL_SECTIONS = [
-  /^#+\s+(install|setup|getting started)/im,
-  /^#+\s+(usage|quickstart)/im,
-  /^#+\s+build/im,
-  /^#+\s+test/im,
-  /^#+\s+(architecture|design|overview)/im,
-  /^#+\s+contribut/im,
-  /^#+\s+license/im,
+const TOPICS = [
+  /^(?:install|setup|getting started|installation|instalación|instalação|インストール|安装|セットアップ)/i,
+  /^(?:usage|quick ?start|examples?|brug|uso|utilisation|nutzung|使い方|使用)/i,
+  /^(?:build|compil|byg|構築|ビルド|构建)/i,
+  /^(?:test|verification|prüf|pruebas|テスト|测试)/i,
+  /^(?:architecture|design|overview|arkitektur|arquitetura|arquitectura|概要|架构)/i,
+  /^(?:contribut|bidrag|contribu|mitwirk|貢献|贡献)/i,
+  /^(?:licen[cs]|lizenz|ライセンス|许可证)/i,
 ];
+
+/** Ignore empty sections, heading-like code examples, comments and placeholders. */
+function sections(raw: string) {
+  const covered = new Set<RegExp>();
+  let heading = "",
+    fence = "";
+  for (const line of raw.replace(/<!--[\s\S]*?-->/g, "").split("\n")) {
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = "";
+      continue;
+    }
+    const title = !fence && /^#{1,6}\s+(.+)$/.exec(line)?.[1];
+    if (title) {
+      heading = title;
+      continue;
+    }
+    if (!/[\p{L}\d]/u.test(line) || /^\s*(?:#|TODO\b|TBD\b)/i.test(line)) continue;
+    for (const pattern of TOPICS) if (pattern.test(heading)) covered.add(pattern);
+  }
+  return covered.size;
+}
 
 export default defineProbe({
   id: "docs.readme-substance",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["files"],
 
   rationale: `
-    A README that touches the canonical sections (install / usage / build /
-    test / architecture / contributing / license) gives the agent a route
-    to every common question. Stub READMEs that only describe the
-    project's name don't.
+    Look for content under common task headings in several languages.
+    This is a coverage heuristic. Unrecognized headings may undercount coverage.
   `,
-
   remediation:
-    "Add the canonical README sections an agent will look for: `## Install`, `## Usage` (or Quickstart), `## Build`, `## Test`, `## Architecture` (or Overview), `## Contributing`, `## License`. Each only needs a paragraph or two — together they cover every common 'how do I…' question.",
+    "Show how to get started, a small example with its expected result and where to find verification steps. Use the language and section names your readers expect.",
 
   async detect(ev) {
     const raw = await ev.files.readText("README.md");
     if (raw === undefined) return { kind: "na", reason: "no README.md" };
-    let count = 0;
-    for (const pattern of CANONICAL_SECTIONS) {
-      if (pattern.test(raw)) count += 1;
-    }
+    const count = sections(raw);
     return { kind: "count", value: count };
   },
 
@@ -45,6 +62,25 @@ export default defineProbe({
 
   fixtures: [
     {
+      name: "localized-readme",
+      evidence: {
+        files: {
+          "README.md":
+            "## Installation\nnpm ci\n## Brug\nKør repofit.\n## Byg\nnpm run build\n## Test\nnpm test\n## Arkitektur\nEn CLI med plugins.\n## Bidrag\nÅbn en PR.\n## Licens\nMIT",
+        },
+      },
+      expect: { reading: { kind: "count", value: 7 }, score: 100 },
+    },
+    {
+      name: "ignore-fenced-headings-and-placeholders",
+      evidence: {
+        files: {
+          "README.md": "```\n## Test\nnpm test\n```\n## Install\n<!-- TODO -->\n## License\nTBD.",
+        },
+      },
+      expect: { reading: { kind: "count", value: 0 }, score: 20 },
+    },
+    {
       name: "no-readme",
       evidence: { files: [] },
       expect: { reading: { kind: "na", reason: "no README.md" }, score: null },
@@ -55,14 +91,14 @@ export default defineProbe({
       expect: { reading: { kind: "count", value: 0 }, score: 20 },
     },
     {
-      name: "rich-readme",
+      name: "empty-sections",
       evidence: {
         files: {
           "README.md":
             "# proj\n## Install\n## Usage\n## Build\n## Test\n## Architecture\n## Contributing\n## License\n",
         },
       },
-      expect: { reading: { kind: "count", value: 7 }, score: 100 },
+      expect: { reading: { kind: "count", value: 0 }, score: 20 },
     },
   ],
 });

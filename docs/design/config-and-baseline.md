@@ -7,6 +7,15 @@
 
 ---
 
+## Current gate implementation
+
+[ADR 0010](../adr/0010-compare-matched-evidence.md) defines the implemented
+comparison. `gate.profile` is `default` or `core`. Baselines can include
+`context` keyed by probe ID with version, tier, weights and optional model or
+timing sample count. Old snapshots remain readable. CLI tier selection takes
+precedence over `gate.include`. Configured corpus pins must match the installed
+versions exactly. `--accept` rejects incomplete or single-probe scans.
+
 ## 1. The two files
 
 | File | Purpose | Edited by | Where |
@@ -194,10 +203,9 @@ Each probe declares its supported knobs and defaults in its `defineProbe()` conf
 
 - **Identification**: `probeId` + `location` (path optionally with `:line`). The waiver suppresses that specific finding.
 - **Reason required.** Empty reasons forbidden. Forces minimal accountability.
-- **Optional `expires`** — ISO 8601 date. Engine warns when within 30 days of expiry, errors on overdue waivers. Forces periodic review.
-- Waivers apply to *inventory* findings primarily. For predicate/count probes, use `disabled: true` in a dimension override instead.
-
-**Status: tentative — see open question on identification method.**
+- **Optional `expires`** uses the calendar date through the end of that UTC day. Later scans ignore the waiver and report its expiry.
+- Inventory items and located count samples support waivers. A trailing numeric line must fall within the reported range, inclusive. A path alone matches the entire path. Counts retain unsampled occurrences. Other reading kinds require a dimension override.
+- `explain <id> --run` lists suppressed locations. JSON retains them under `waived`.
 
 ---
 
@@ -330,15 +338,10 @@ Three scenarios:
 - Baseline entry becomes stale. Engine ignores it; warns: "Stale baseline entries: agent.bar (probe removed). Run --accept to clean up."
 
 **Corpus version changes**
-- Baseline records corpus versions. On mismatch:
-  - **Patch / minor diff** — engine accepts, but warns if any probe-version skewed.
-  - **Major diff** — error. Force explicit `--accept` after review.
-- Reading: corpus upgrades are treated like dep upgrades (intentional acts).
 
-**Probe-version bumps** (within same corpus version)
-- A score-affecting bump is, by our discipline, also a corpus-version bump. So this is rare and handled above.
-
-**Status: agreed.**
+The config pin must equal the installed corpus version. Baseline drift produces
+a notice for each known package mismatch. Compare the effective probe context
+and examine detector changes before explicitly updating a baseline.
 
 ---
 

@@ -1,11 +1,11 @@
 import { posix as path } from "node:path";
 import type { CommitRecord, InventoryItem } from "@esbenwiberg/repofit/sdk";
-import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { defineProbe, relativeImports } from "@esbenwiberg/repofit/sdk";
 
-const SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
+const SOURCE_FILE = /\.(?:[mc]?[jt]s|tsx|jsx)$/i;
 const TEST_FILE = /(?:\.test\.|\.spec\.|__tests__|^tests?\/|^e2e\/)/i;
 const SKIP_DIRS = /(?:^|\/)(?:node_modules|dist|build|coverage|\.next|\.nuxt|out|target|bin|obj)\//;
-const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"];
 const FAN_OUT_WARN = 12;
 const FAN_IN_WARN = 20;
 /** Fewer commits than this and churn is noise (a shallow CI clone, a new repo). */
@@ -15,9 +15,6 @@ const CHURN_WARN_RATIO = 0.1;
 /** ... and at least this many times, so a 20-commit window needs more than 2 touches. */
 const CHURN_MIN_TOUCHES = 5;
 const MAX_ITEMS = 30;
-
-const IMPORT_RE =
-  /\bimport\s+(?:type\s+)?(?:[^"'`]*?\s+from\s+)?["'`]([^"'`]+)["'`]|\brequire\s*\(\s*["'`]([^"'`]+)["'`]\s*\)|\bimport\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
 
 /** Three layer entry points each imported by every feature module. */
 const HUBS = [
@@ -50,15 +47,18 @@ function layeredRepo() {
   };
 }
 
-/** `commits` commits, the first `hubTouches` of which touch every hub. */
-function history({ hubTouches, commits = 100 }: { hubTouches: number; commits?: number }) {
+/** The first `hubTouches` commits touch the selected hubs. */
+function history(
+  { hubTouches, commits = 100 }: { hubTouches: number; commits?: number },
+  hubs = HUBS,
+) {
   return {
     available: true,
     commits: Array.from({ length: commits }, (_, i) => ({
       sha: `c${i}`,
       subject: `chore: ${i}`,
       authorEmail: "a@b",
-      files: i < hubTouches ? [...HUBS, "src/features/f0.ts"] : ["README.md"],
+      files: i < hubTouches ? [...hubs, "src/features/f0.ts"] : ["README.md"],
     })),
   };
 }
@@ -101,16 +101,37 @@ function fanInItem(p: string, fanIn: number, churn: Churn): InventoryItem {
   };
 }
 
-function extractImports(text: string): string[] {
-  const out: string[] = [];
-  IMPORT_RE.lastIndex = 0;
-  let match = IMPORT_RE.exec(text);
-  while (match !== null) {
-    const spec = match[1] ?? match[2] ?? match[3];
-    if (spec?.startsWith(".")) out.push(spec);
-    match = IMPORT_RE.exec(text);
+/** Count distinct commits that changed both sides of this module's runtime edges. */
+function fanOutEvidence(
+  path: string,
+  deps: Set<string>,
+  callers: Set<string>,
+  commits: CommitRecord[],
+  window: number,
+) {
+  const affected = new Set<string>();
+  let changes = 0;
+  for (const { files } of commits) {
+    if (!files?.includes(path) || !files.some((f) => deps.has(f))) continue;
+    let touched = false;
+    for (const f of files) {
+      if (f !== path && callers.has(f) && !deps.has(f)) {
+        affected.add(f);
+        touched = true;
+      }
+    }
+    if (touched) changes++;
   }
-  return out;
+  const warn =
+    window >= CHURN_MIN_HISTORY &&
+    changes >= CHURN_MIN_TOUCHES &&
+    changes / window > CHURN_WARN_RATIO &&
+    affected.size >= 2;
+  const detail =
+    window < CHURN_MIN_HISTORY
+      ? `insufficient history (${window} commits)`
+      : `${changes}/${window} commits also touched a dependency and a caller (${affected.size} distinct ${affected.size === 1 ? "caller" : "callers"})`;
+  return { warn, detail };
 }
 
 function resolveRelativeImport(
@@ -120,6 +141,13 @@ function resolveRelativeImport(
 ): string | null {
   const base = path.normalize(path.join(path.dirname(fromPath), spec));
   const candidates = [base, ...EXTENSIONS.map((ext) => `${base}${ext}`)];
+  if (/\.[cm]?jsx?$/i.test(base)) {
+    candidates.push(
+      base.replace(/\.js$/i, ".ts"),
+      base.replace(/\.jsx?$/i, ".tsx"),
+      base.replace(/\.([cm])js$/i, ".$1ts"),
+    );
+  }
   for (const ext of EXTENSIONS) candidates.push(path.join(base, `index${ext}`));
   return candidates.find((candidate) => sourceSet.has(candidate)) ?? null;
 }
@@ -165,9 +193,30 @@ function canonicalCycleKey(cycle: string[]): string {
   return rotations.sort()[0] ?? cycle.join(" -> ");
 }
 
+function wideModule(changes: number, callers: number, window = 100) {
+  const files: Record<string, string> = {};
+  const imports = [];
+  for (let i = 0; i <= FAN_OUT_WARN; i++) {
+    files[`leaf${i}.ts`] = "export const value = 1;";
+    imports.push(`import "./leaf${i}.js";`);
+  }
+  files["wide.ts"] = imports.join("\n");
+  for (let i = 0; i < callers; i++) files[`client${i}.ts`] = 'import "./wide.js";';
+  const commit_history = history({ commits: window, hubTouches: 0 });
+  for (const [i, commit] of commit_history.commits.entries()) {
+    if (i < changes)
+      commit.files = ["wide.ts", "leaf0.ts", ...(callers ? [`client${i % callers}.ts`] : [])];
+  }
+  return {
+    files,
+    commit_history,
+    size_stats: { source: "git-ls-files", files: Object.keys(files).map((path) => ({ path })) },
+  };
+}
+
 export default defineProbe({
   id: "arch.coupling-hotspots",
-  version: "1.1.0",
+  version: "1.4.0",
   dimensions: [
     { id: "context", weight: 0.5 },
     { id: "cost", weight: 1 },
@@ -177,23 +226,20 @@ export default defineProbe({
   evidence: ["files", "size_stats", "commit_history"],
 
   rationale: `
-    Agents pay for coupling twice: they need more context before changing a
-    hotspot, and each edit has a wider blast radius. This probe builds a
-    lightweight graph from relative JS/TS imports and flags import cycles,
-    high fan-out files, and high fan-in files.
-
-    Fan-in alone is not a hotspot. A value type or a layer's public barrel
-    imported by fifty modules and changed twice a year is the Stable
-    Dependencies Principle working; the same fan-in on a module that
-    changes every week is the real blast radius. So a high fan-in module is
-    only a warning when it also churns (changed in more than 10% of the
-    last 100 commits, at least 5 times); a stable hub is listed as info so
-    it still gets a name. Without enough history to tell (fewer than 20
-    commits, as in a shallow clone), fan-in is reported as info too.
+    Relative runtime imports reveal cycles and the reach of a change.
+    Cycles are errors. A module with more than 20 importers warrants a
+    warning when it changes frequently. Stable hubs and hubs with too little
+    history are informational and cost no points. For modules importing more than
+    12 local dependencies, look for repeated changes spanning the module,
+    a direct dependency and a direct caller, involving at least two distinct
+    callers over the sample. Registries often import many modules by design.
+    Both frequency tests require at least 20 commits with path data, five
+    qualifying changes and more than 10% of the sample. Co-change is a review
+    signal. Bulk updates can touch unrelated code in the same commit.
   `,
 
   remediation:
-    "Break import cycles and split files that import too many local modules. For a high fan-in module that keeps changing, freeze its contract: move volatile logic behind it into the modules that own it, add tests at the boundary, and name it in the architecture doc. A stable hub with many importers is fine; it is listed so it stays visible.",
+    "Trace a reported cycle first. For high fan-out, inspect recent changes that also touched a caller and dependency. Exclude bulk edits and check whether a smaller interface would let callers change independently. For a frequently changed shared dependency, add a contract test before moving behavior. Preserve deliberate registration points.",
 
   async detect(ev) {
     const sourcePaths = ev.size_stats.files
@@ -207,18 +253,32 @@ export default defineProbe({
     }
 
     const sourceSet = new Set(sourcePaths);
+    let read = 0,
+      unresolved = 0,
+      relative = 0;
     const graph = new Map<string, Set<string>>();
     for (const p of sourcePaths) graph.set(p, new Set());
 
     for (const p of sourcePaths) {
       const text = await ev.files.readText(p);
-      if (!text) continue;
-      for (const spec of extractImports(text)) {
+      if (text === undefined) continue;
+      const imports = relativeImports(p, text);
+      if (!imports) continue;
+      read++;
+      for (const spec of imports) {
         const resolved = resolveRelativeImport(p, spec, sourceSet);
+        relative++;
         if (resolved) graph.get(p)?.add(resolved);
+        else unresolved++;
       }
     }
 
+    ev.coverage?.(
+      `Parsed ${read}/${sourcePaths.length} JS/TS sources. ${unresolved}/${relative} relative imports unresolved. Type-only edges, aliases and package imports excluded.`,
+    );
+    if (relative > 0 && unresolved === relative)
+      return { kind: "na", reason: "no relative imports resolved" };
+    if (!read) return { kind: "na", reason: "no readable JS/TS source files" };
     const items: InventoryItem[] = [];
     const cycles = findCycles(graph);
     for (const cycle of cycles.slice(0, 10)) {
@@ -229,34 +289,31 @@ export default defineProbe({
       });
     }
 
-    const fanIn = new Map<string, number>();
-    for (const p of sourcePaths) fanIn.set(p, 0);
-    for (const deps of graph.values()) {
-      for (const dep of deps) fanIn.set(dep, (fanIn.get(dep) ?? 0) + 1);
-    }
-
+    const importers = new Map(sourcePaths.map((p) => [p, new Set<string>()]));
     for (const [p, deps] of graph) {
-      if (deps.size > FAN_OUT_WARN) {
-        items.push({
-          location: { path: p },
-          severity: "warn",
-          message: `high fan-out: imports ${deps.size} local modules`,
-        });
-      }
+      for (const dep of deps) importers.get(dep)?.add(p);
     }
-    const churn = churnByPath(ev.commit_history.available ? ev.commit_history.commits : []);
-    for (const [p, count] of fanIn) {
-      if (count > FAN_IN_WARN) {
-        items.push(fanInItem(p, count, churn));
+    const commits = ev.commit_history.available ? ev.commit_history.commits : [];
+    const history = churnByPath(commits);
+    for (const [p, callers] of importers) {
+      const deps = graph.get(p);
+      if (deps && deps.size > FAN_OUT_WARN) {
+        const { warn, detail } = fanOutEvidence(p, deps, callers, commits, history.window);
+        const message = `high fan-out: imports ${deps.size} local modules, ${detail}`;
+        if (warn) items.push({ location: { path: p }, severity: "warn", message });
+        else ev.coverage?.(`${p} — ${message}. Review only.`);
       }
+      if (callers.size > FAN_IN_WARN) items.push(fanInItem(p, callers.size, history));
     }
+    // A long list of stable hubs must never hide a warning behind the display cap.
+    items.sort((a, b) => Number(a.severity === "info") - Number(b.severity === "info"));
 
     return { kind: "inventory", items: items.slice(0, MAX_ITEMS) };
   },
 
   score: {
     kind: "inventory",
-    severityWeights: { info: 1, warn: 3, error: 10 },
+    severityWeights: { info: 0, warn: 3, error: 10 },
     bands: [
       { upTo: 0, score: 100 },
       { upTo: 3, score: 80 },
@@ -267,6 +324,75 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "busy-registry",
+      evidence: wideModule(40, 0),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "single-caller",
+      evidence: wideModule(40, 1),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "ten-percent",
+      evidence: wideModule(10, 2),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "insufficient-history",
+      evidence: wideModule(8, 2, 15),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "repeated-cross-module-changes",
+      evidence: wideModule(11, 2),
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "wide.ts" },
+              severity: "warn",
+              message:
+                "high fan-out: imports 13 local modules, 11/100 commits also touched a dependency and a caller (2 distinct callers)",
+            },
+          ],
+        },
+        score: 80,
+      },
+    },
+    {
+      name: "type-and-string-example",
+      evidence: {
+        files: {
+          "a.ts": 'import type {B} from "./b.js"; const example=\'import "./b.js";\';',
+          "b.ts": 'import "./a.js";',
+        },
+        size_stats: { source: "git-ls-files", files: [{ path: "a.ts" }, { path: "b.ts" }] },
+      },
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "nodenext-cycle",
+      evidence: {
+        files: { "a.ts": 'import "./b.js";', "b.ts": 'import "./a.js";' },
+        size_stats: { source: "git-ls-files", files: [{ path: "a.ts" }, { path: "b.ts" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "a.ts" },
+              severity: "error",
+              message: "import cycle: a.ts -> b.ts -> a.ts",
+            },
+          ],
+        },
+        score: 0,
+      },
+    },
     {
       name: "no-js-ts-source",
       evidence: {
@@ -341,6 +467,28 @@ export default defineProbe({
             message: `high fan-in: imported by ${IMPORTERS} local modules, stable: changed in 2 of the last 100 commits`,
           })),
         },
+        score: 100,
+      },
+    },
+    {
+      name: "only-the-churning-hub-costs-points",
+      evidence: { ...layeredRepo(), commit_history: history({ hubTouches: 15 }, HUBS.slice(-1)) },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "src/domain/hours/index.ts" },
+              severity: "warn",
+              message: `high fan-in: imported by ${IMPORTERS} local modules, changed in 15 of the last 100 commits`,
+            },
+            ...HUBS.slice(0, -1).map((hub) => ({
+              location: { path: hub },
+              severity: "info" as const,
+              message: `high fan-in: imported by ${IMPORTERS} local modules, stable: changed in 0 of the last 100 commits`,
+            })),
+          ],
+        },
         score: 80,
       },
     },
@@ -371,7 +519,7 @@ export default defineProbe({
             message: `high fan-in: imported by ${IMPORTERS} local modules (churn unknown: 5 commits of history)`,
           })),
         },
-        score: 80,
+        score: 100,
       },
     },
   ],

@@ -3,6 +3,7 @@ import type { ProbeResult } from "../runner/tiered.js";
 import type { CommandExecution, ToolchainStack } from "../sdk/types.js";
 import type { Drift } from "../verdict/drift.js";
 import type { Verdict } from "../verdict/index.js";
+import { needsFix, passes } from "./status.js";
 
 export type RenderInput = {
   aggregated: Aggregated;
@@ -29,17 +30,40 @@ export function renderHuman(input: RenderInput): string {
   }
 
   for (const dim of aggregated.dimensions) {
-    const scoreText = dim.score === null ? "  —  " : dim.score.toFixed(0).padStart(5, " ");
+    const scoreText = dim.unmeasured
+      ? "unmeasured"
+      : dim.score === null
+        ? "  —  "
+        : dim.score.toFixed(0).padStart(5, " ");
     const gating = dim.gating ? "  (gating)" : "";
     lines.push(`  ${scoreText}  ${dim.name}${gating}  ·  ${dim.probeCount} probe(s)`);
   }
 
   lines.push("");
   for (const r of results) {
-    lines.push(`    ${readingVerdict(r)}  ${r.probe.id}`);
+    lines.push(
+      `    ${readingVerdict(r)}  ${r.probe.id}${r.advisory ? " (advisory, zero weight)" : ""}`,
+    );
+    const reading = r.reading;
+    for (const note of r.coverage ?? []) lines.push(`           ${note}`);
+    if (reading.kind === "na") lines.push(`           ${reading.reason}`);
+    if (reading.kind === "error") lines.push(`           ${reading.error}`);
+    if (reading.kind === "predicate" && reading.detail) lines.push(`           ${reading.detail}`);
+    if (reading.kind === "inventory")
+      for (const i of reading.items.slice(0, 5))
+        lines.push(
+          `           ${i.location.path}${i.location.range ? `:${i.location.range.startLine}` : ""} [${i.severity}] ${i.message}`,
+        );
+    if (reading.kind === "judge" && r.judgeInput)
+      lines.push(
+        `           ${reading.model} · ${r.judgeInput.characters} input chars${r.judgeInput.fromCache ? " · cached" : ""}`,
+      );
+    if (reading.kind === "judge" && needsFix(r)) lines.push(`           ${reading.rationale}`);
+    for (const l of r.waived ?? [])
+      lines.push(`           waived ${l.path}${l.range ? `:${l.range.startLine}` : ""}`);
   }
 
-  const fixable = results.filter((r) => r.probe.remediation && needsAttention(r));
+  const fixable = results.filter((r) => r.probe.remediation && needsFix(r));
   if (fixable.length > 0) {
     lines.push("");
     lines.push("  How to fix");
@@ -92,12 +116,6 @@ export function renderHuman(input: RenderInput): string {
   return lines.join("\n");
 }
 
-function needsAttention(r: ProbeResult): boolean {
-  if (r.reading.kind === "na" || r.reading.kind === "error") return false;
-  if (r.reading.kind === "predicate") return !r.reading.value;
-  return r.score !== null && r.score < 100;
-}
-
 /**
  * When no supported stack was detected, list the toolchain-related n/a
  * probes and tell the user how to unblock them — either declare commands
@@ -129,7 +147,7 @@ function readingVerdict(r: ProbeResult): string {
   switch (r.reading.kind) {
     case "predicate":
       // The score already applies the probe's direction; the raw value does not.
-      return r.score === null ? (r.reading.value ? "PASS" : "FAIL") : r.score > 0 ? "PASS" : "FAIL";
+      return passes(r) ? "PASS" : "FAIL";
     case "na":
       return " N/A";
     case "error":

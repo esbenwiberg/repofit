@@ -40,6 +40,21 @@
       "description": "Dimension id → score (0-100) or null.",
       "additionalProperties": { "type": ["number", "null"] }
     },
+    "context": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["version", "tier", "weights"],
+        "additionalProperties": false,
+        "properties": {
+          "version": { "type": "string" },
+          "tier": { "type": "string" },
+          "weights": { "type": "object", "additionalProperties": { "type": "number" } },
+          "samples": { "enum": [1, 3, 5] },
+          "model": { "type": "string" }
+        }
+      }
+    },
     "probes": {
       "type": "object",
       "description": "Probe id → score (0-100) or null.",

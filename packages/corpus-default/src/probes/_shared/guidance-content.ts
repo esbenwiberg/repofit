@@ -1,5 +1,7 @@
 import type { FilesEvidence, GuidanceFile } from "@esbenwiberg/repofit/sdk";
 
+import { dirname, joinPath } from "./repo-path.js";
+
 type GuidancePart = {
   path: string;
   text: string;
@@ -75,7 +77,8 @@ async function renderPath(
       rendered.push(line);
       continue;
     }
-    const includeResolved = await resolver.resolve(includePath);
+    const target = includePath.startsWith("/") ? null : joinPath(dirname(resolved), includePath);
+    const includeResolved = target ? await resolver.resolve(target) : undefined;
     const included = includeResolved
       ? await renderPath(includeResolved, resolver, emitted, active)
       : undefined;

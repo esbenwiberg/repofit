@@ -10,7 +10,9 @@ export type InitOptions = { cwd: string; corpus: LoadedCorpus; overwrite?: boole
 export async function writeInitialConfig(opts: InitOptions): Promise<ProjectConfig> {
   const config: ProjectConfig = {
     version: 1,
-    corpus: [{ package: opts.corpus.name, version: opts.corpus.version }],
+    corpus: opts.corpus.sources?.length
+      ? opts.corpus.sources
+      : [{ package: opts.corpus.name, version: opts.corpus.version }],
     gate: { mode: "advisory" },
   };
   await writeProjectConfig(opts.cwd, config);
@@ -22,6 +24,7 @@ export type AcceptOptions = {
   corpus: LoadedCorpus;
   aggregated: Aggregated;
   probeScores: Record<string, number | null>;
+  context?: Baseline["context"];
   acceptedBy?: string;
   allowDirty?: boolean;
 };
@@ -42,10 +45,13 @@ export async function writeAcceptedBaseline(opts: AcceptOptions): Promise<Baseli
   const baseline: Baseline = {
     version: 1,
     acceptedAt: new Date().toISOString(),
-    corpus: [{ package: opts.corpus.name, version: opts.corpus.version }],
+    corpus: opts.corpus.sources?.length
+      ? opts.corpus.sources
+      : [{ package: opts.corpus.name, version: opts.corpus.version }],
     fitness: opts.aggregated.fitness,
     dimensions,
     probes: opts.probeScores,
+    ...(opts.context ? { context: opts.context } : {}),
   };
   if (opts.acceptedBy) baseline.acceptedBy = opts.acceptedBy;
   if (commit) baseline.commit = commit;

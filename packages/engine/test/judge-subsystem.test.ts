@@ -153,7 +153,7 @@ describe("judge subsystem", () => {
     };
     await writeFile(join(cacheDir, `${key}.json`), JSON.stringify(cached), "utf8");
 
-    const evidence = judgeSubsystem.gather({ cwd: tmp });
+    const evidence = judgeSubsystem.gather({ cwd: tmp, judge: { model: DEFAULT_JUDGE_MODEL } });
     const result = await evidence.score(req);
     expect(result.score).toBe(80);
     expect(result.fromCache).toBe(true);
@@ -211,3 +211,49 @@ describe("judge subsystem", () => {
     expect(JSON.parse(raw)).toEqual({});
   });
 });
+
+test.skipIf(process.platform === "win32")(
+  "model rejection stops parallel calls, explicit models cache and implicit CLI models do not",
+  async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "repofit-model-test-"));
+    const binary = join(cwd, "codex");
+    const log = join(cwd, "calls");
+    await writeFile(
+      binary,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then exit 0; fi
+cat >/dev/null
+echo "$@" >> "${log}"
+if [ "$4" = "rejected" ]; then echo "model not supported" >&2; exit 1; fi
+echo '{"perCriterion":{"specific":80,"actionable":80},"rationale":"test"}'
+`,
+      { mode: 0o755 },
+    );
+    const old = process.env.PATH;
+    try {
+      process.env.PATH = `${cwd}:/usr/bin:/bin`;
+      const judge = (model?: string) =>
+        judgeSubsystem.gather({ cwd, judge: { transport: "codex", model } });
+      const bad = judge("rejected");
+      const outcomes = await Promise.allSettled(
+        [1, 2, 3].map((i) => bad.score(sampleRequest({ input: String(i) }))),
+      );
+      expect(
+        outcomes.every(
+          (o) => o.status === "rejected" && String(o.reason).includes("not supported"),
+        ),
+      ).toBe(true);
+      expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(1);
+      expect(await judge("fixture-model").score(sampleRequest())).toMatchObject({
+        model: "fixture-model",
+        fromCache: false,
+      });
+      expect((await judge("fixture-model").score(sampleRequest())).fromCache).toBe(true);
+      for (let i = 0; i < 2; i++)
+        expect((await judge().score(sampleRequest())).fromCache).toBe(false);
+      expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(4);
+    } finally {
+      process.env.PATH = old;
+    }
+  },
+);

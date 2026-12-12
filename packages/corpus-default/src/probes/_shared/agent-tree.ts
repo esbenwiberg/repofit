@@ -6,10 +6,14 @@ import type {
   SizeStatsEvidence,
   SkillFile,
 } from "@esbenwiberg/repofit/sdk";
+import { basename, dirname, joinPath } from "./repo-path.js";
 
 /** Root instruction candidates, in the order `agent_config.guidance` lists them. */
 export const ROOT_CANDIDATES = [
+  "AGENTS.override.md",
   "AGENTS.md",
+  ".claude/AGENTS.md",
+  ".claude/CLAUDE.md",
   "CLAUDE.md",
   "GEMINI.md",
   ".cursorrules",
@@ -35,7 +39,7 @@ export type TrackedTree = {
 };
 
 export function trackedTree(size: SizeStatsEvidence, agent: AgentConfigEvidence): TrackedTree {
-  const files = new Set<string>();
+  const files = new Set<string>(size.trackedPaths);
   for (const f of size.files) files.add(f.path);
   for (const f of agent.instructionFiles) files.add(f.path);
   for (const s of agent.skills) files.add(s.path);
@@ -51,30 +55,6 @@ export function trackedTree(size: SizeStatsEvidence, agent: AgentConfigEvidence)
     has: (p) => files.has(p),
     hasDir: (p) => p === "" || p === "." || dirs.has(p),
   };
-}
-
-export function dirname(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i < 0 ? "" : path.slice(0, i);
-}
-
-export function basename(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1);
-}
-
-/** `dir/rel` normalised, or `null` when it escapes the repository root. */
-export function joinPath(dir: string, rel: string): string | null {
-  const parts = dir === "" ? [] : dir.split("/");
-  for (const seg of rel.replaceAll("\\", "/").split("/")) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") {
-      if (parts.length === 0) return null;
-      parts.pop();
-      continue;
-    }
-    parts.push(seg);
-  }
-  return parts.join("/");
 }
 
 /** Where a link ends up, as a repository path; `null` when it leaves the repository. */
@@ -114,7 +94,7 @@ export function stripFrontmatter(text: string): string {
 export type RootGuidance = { file: InstructionFile; text: string };
 
 /**
- * The canonical root instruction file: `AGENTS.md` when present, else the
+ * The canonical root instruction file: non-empty Codex project guidance when present, else the
  * largest root candidate that is neither a link nor an include-only pointer.
  */
 export async function canonicalRoot(
@@ -122,17 +102,20 @@ export async function canonicalRoot(
   files: FilesEvidence,
 ): Promise<RootGuidance | null> {
   const roots = agent.instructionFiles.filter(
-    (f) => f.depth === 0 && ROOT_CANDIDATES.some((c) => c === f.path),
+    (f) =>
+      f.bytes &&
+      (ROOT_CANDIDATES.some((c) => c === f.path) || (agent.has(f.path) && f.path.endsWith(".md"))),
   );
-  const agents = roots.find((f) => f.path === "AGENTS.md");
-  if (agents) {
+  for (const name of ["AGENTS.override.md", "AGENTS.md"]) {
+    const agents = roots.find((f) => f.path === name);
+    if (!agents) continue;
     const text = await readThroughLink(agents, files);
-    if (text !== undefined) return { file: agents, text };
+    if (text?.trim()) return { file: agents, text };
   }
   const candidates: RootGuidance[] = [];
   for (const file of roots.filter((f) => f.path !== "AGENTS.md" && !f.link)) {
     const text = await files.readText(file.path);
-    if (text === undefined || isPointer(text)) continue;
+    if (!text?.trim() || isPointer(text)) continue;
     candidates.push({ file, text });
   }
   candidates.sort((a, b) => b.file.bytes - a.file.bytes);

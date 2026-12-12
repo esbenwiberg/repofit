@@ -1,33 +1,53 @@
 import type { InventoryItem } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { scriptRef, scriptResolver } from "./_shared/agent-commands.js";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
 import { trackedTree } from "./_shared/agent-tree.js";
+import { dirname, joinPath } from "./_shared/repo-path.js";
 
-const PACKAGE_RUN_RE = /\b(?:npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:_.-]+)/g;
+const PACKAGE_RUN_RE = /\b(?:npm|pnpm|yarn|bun)\s+[^`;&|\n]+/g;
 const MAKE_RE = /(?:^|[\s`;&|(])make\s+([A-Za-z0-9_./-]+)/g;
 const PYTHON_RE = /\bpython3?\s+((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.py)\b/g;
 const DOT_SLASH_RE = /(?:^|[\s`;&|(])(\.\/[A-Za-z0-9_][A-Za-z0-9_./-]*)/g;
 const MAKE_TARGET_RE = /^([A-Za-z0-9_./-]+)\s*:(?!=)/gm;
 const TEMPLATE_RE = /[<>*{}$]/;
 
-type Command = { kind: "script" | "make" | "python" | "path"; name: string; line: number };
+type Command = {
+  kind: "script" | "make" | "python" | "path";
+  name: string;
+  line: number;
+  selector?: string;
+  root?: boolean;
+};
 
-function commandsIn(text: string): Command[] {
+function commandsIn(text: string, skip: (line: number) => void): Command[] {
   const out: Command[] = [];
+  let root = false;
   for (const [i, raw] of text.split("\n").entries()) {
     const line = i + 1;
-    for (const m of raw.matchAll(PACKAGE_RUN_RE))
-      out.push({ kind: "script", name: m[1] ?? "", line });
-    for (const m of raw.matchAll(MAKE_RE)) out.push({ kind: "make", name: m[1] ?? "", line });
-    for (const m of raw.matchAll(PYTHON_RE)) out.push({ kind: "python", name: m[1] ?? "", line });
-    for (const m of raw.matchAll(DOT_SLASH_RE)) out.push({ kind: "path", name: m[1] ?? "", line });
+    if (/^#/.test(raw)) root = false;
+    if (/\b(?:from|at|in) (?:the )?repo(?:sitory)? root\b/i.test(raw)) root = true;
+    for (const m of raw.matchAll(PACKAGE_RUN_RE)) {
+      const ref = scriptRef(m[0]);
+      if (!ref) {
+        skip(line);
+        continue;
+      }
+      if (ref?.explicit || (ref && ["test", "start"].includes(ref.name)))
+        out.push({ kind: "script", name: ref.name, selector: ref.selector, line, root });
+    }
+    for (const m of raw.matchAll(MAKE_RE)) out.push({ kind: "make", name: m[1] ?? "", line, root });
+    for (const m of raw.matchAll(PYTHON_RE))
+      out.push({ kind: "python", name: m[1] ?? "", line, root });
+    for (const m of raw.matchAll(DOT_SLASH_RE))
+      out.push({ kind: "path", name: m[1] ?? "", line, root });
   }
   return out.filter((c) => !TEMPLATE_RE.test(c.name) && !c.name.startsWith("-"));
 }
 
 export default defineProbe({
   id: "agent.commands-resolve",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [
     { id: "consistency", weight: 1 },
     { id: "context", weight: 0.7 },
@@ -53,39 +73,58 @@ export default defineProbe({
     const sources = ev.agent_config.instructionFiles.filter((f) => !f.link);
     if (sources.length === 0) return { kind: "na", reason: "no instruction files" };
     const tree = trackedTree(ev.size_stats, ev.agent_config);
-    const scripts = ev.node_package.present ? new Set(Object.keys(ev.node_package.scripts)) : null;
-    const makefileText = tree.has("Makefile") ? await ev.files.readText("Makefile") : undefined;
-    const targets =
-      makefileText === undefined
-        ? null
-        : new Set([...makefileText.matchAll(MAKE_TARGET_RE)].map((m) => m[1] ?? ""));
+    const resolve = scriptResolver(ev.node_package, ev.size_stats, ev.files);
     const items: InventoryItem[] = [];
     let checkable = 0;
+    const skipped: string[] = [];
     for (const file of sources) {
       const text = await ev.files.readText(file.path);
       if (text === undefined) continue;
       const seen = new Set<string>();
-      for (const cmd of commandsIn(text)) {
-        const key = `${cmd.kind}:${cmd.name}`;
+      const skip = (line: number) => {
+        skipped.push(`${file.path}:${line}`);
+      };
+      for (const cmd of commandsIn(text, skip)) {
+        const dir = cmd.root ? "" : dirname(file.path);
+        const key = `${dir}:${cmd.selector}:${cmd.kind}:${cmd.name}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        let defined: boolean | null = null;
+        let defined: boolean;
         let message = "";
-        if (cmd.kind === "script" && scripts) {
-          defined = scripts.has(cmd.name);
-          message = `script "${cmd.name}" is not in package.json`;
-        } else if (cmd.kind === "make" && targets) {
-          defined = targets.has(cmd.name);
-          message = `make target "${cmd.name}" is not in the Makefile`;
-        } else if (cmd.kind === "python") {
-          defined = tree.has(cmd.name);
-          message = `${cmd.name} is not tracked`;
-        } else if (cmd.kind === "path") {
-          const path = cmd.name.slice(2);
-          defined = tree.has(path) || tree.hasDir(path);
+        if (cmd.kind === "script") {
+          const manifest = await resolve(dir, cmd.selector);
+          if (!manifest) {
+            skip(cmd.line);
+            if (cmd.selector)
+              items.push({
+                location: { path: file.path, range: { startLine: cmd.line } },
+                severity: "info",
+                message: `Skipped unresolved workspace ${cmd.selector}`,
+              });
+            continue;
+          }
+          defined = Object.hasOwn(manifest.scripts, cmd.name);
+          message = `script "${cmd.name}" is not in ${manifest.path}`;
+        } else if (cmd.kind === "make") {
+          let base = dir;
+          while (base && !tree.has(`${base}/Makefile`)) base = dirname(base);
+          const path = base ? `${base}/Makefile` : "Makefile";
+          const text = tree.has(path) ? await ev.files.readText(path) : undefined;
+          if (text === undefined) {
+            skip(cmd.line);
+            continue;
+          }
+          defined = [...text.matchAll(MAKE_TARGET_RE)].some((m) => m[1] === cmd.name);
+          message = `make target "${cmd.name}" is not in the ${path}`;
+        } else {
+          const path = joinPath(dir, cmd.name);
+          if (path === null) {
+            skip(cmd.line);
+            continue;
+          }
+          defined = tree.has(path) || (cmd.kind === "path" && tree.hasDir(path));
           message = `${cmd.name} is not tracked`;
         }
-        if (defined === null) continue;
         checkable++;
         if (!defined) {
           items.push({
@@ -96,7 +135,16 @@ export default defineProbe({
         }
       }
     }
-    if (checkable === 0) return { kind: "na", reason: "no checkable command named" };
+    ev.coverage?.(
+      `Checked ${checkable} script, target and path references. Skipped unresolved references: ${skipped.slice(0, 20).join(", ") || "none"}.`,
+    );
+    if (checkable === 0)
+      return {
+        kind: "na",
+        reason: items.length
+          ? items.map((i) => i.message).join(", ")
+          : "no checkable command named",
+      };
     items.sort(
       (a, b) =>
         a.location.path.localeCompare(b.location.path) ||
@@ -112,6 +160,33 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "nearest-manifest-and-explicit-selectors",
+      evidence: {
+        ...agentFixture({
+          files: {
+            "apps/ui/AGENTS.md":
+              "`npm run dev`\n`npm run build`\n`npm run build -w core`\nFrom the repo root: `npm run build`",
+            "apps/ui/package.json": '{"scripts":{"dev":"vite"}}',
+            "packages/core/package.json": '{"name":"core","scripts":{"build":"tsc"}}',
+          },
+        }),
+        node_package: { present: true, scripts: { build: "tsc" } },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "apps/ui/AGENTS.md", range: { startLine: 2 } },
+              severity: "warn",
+              message: 'script "build" is not in apps/ui/package.json',
+            },
+          ],
+        },
+        score: 70,
+      },
+    },
     {
       name: "no-checkable-command",
       evidence: {
