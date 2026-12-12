@@ -1,6 +1,6 @@
 # Does repofit measure what helps a coding agent?
 
-12 December 2026 · snapshot `4f67182` · engine 1.5.0 plus the [unreleased comments command](../release/unreleased.md) · corpus 2.3.0
+12 December 2026 · snapshot `4f67182` · engine 1.5.0 plus the [unreleased comments command](../release/v1.6.0.md) · corpus 2.3.0
 
 **Keep the emphasis on navigation, fast verification, safety and actionable diagnostics. Fix the trustworthiness of findings before adding more scored rules.** A repository can earn 100 for latency without running a command, pass four CI checks with a single YAML comment, and get a safety alert precisely when no local settings were tracked. Those are higher priorities than moving any scoring cutoff.
 

@@ -88,7 +88,7 @@ provider. Use `--model` with `--include reasoned` to pin a supported model.
 
 `repofit analyze --no-cache` reports index coverage, policy evidence and
 verification readiness. Its JSON can contain source excerpts. See the
-[release notes](docs/release/unreleased.md) for trusted smoke checks.
+[release notes](docs/release/v1.6.0.md) for trusted smoke checks.
 
 ### Ban comments in source code
 
