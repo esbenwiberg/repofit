@@ -47,15 +47,18 @@ function layeredRepo() {
   };
 }
 
-/** `commits` commits, the first `hubTouches` of which touch every hub. */
-function history({ hubTouches, commits = 100 }: { hubTouches: number; commits?: number }) {
+/** The first `hubTouches` commits touch the selected hubs. */
+function history(
+  { hubTouches, commits = 100 }: { hubTouches: number; commits?: number },
+  hubs = HUBS,
+) {
   return {
     available: true,
     commits: Array.from({ length: commits }, (_, i) => ({
       sha: `c${i}`,
       subject: `chore: ${i}`,
       authorEmail: "a@b",
-      files: i < hubTouches ? [...HUBS, "src/features/f0.ts"] : ["README.md"],
+      files: i < hubTouches ? [...hubs, "src/features/f0.ts"] : ["README.md"],
     })),
   };
 }
@@ -213,7 +216,7 @@ function wideModule(changes: number, callers: number, window = 100) {
 
 export default defineProbe({
   id: "arch.coupling-hotspots",
-  version: "1.3.0",
+  version: "1.4.0",
   dimensions: [
     { id: "context", weight: 0.5 },
     { id: "cost", weight: 1 },
@@ -225,7 +228,8 @@ export default defineProbe({
   rationale: `
     Relative runtime imports reveal cycles and the reach of a change.
     Cycles are errors. A module with more than 20 importers warrants a
-    warning when it changes frequently. For modules importing more than
+    warning when it changes frequently. Stable hubs and hubs with too little
+    history are informational and cost no points. For modules importing more than
     12 local dependencies, look for repeated changes spanning the module,
     a direct dependency and a direct caller, involving at least two distinct
     callers over the sample. Registries often import many modules by design.
@@ -309,7 +313,7 @@ export default defineProbe({
 
   score: {
     kind: "inventory",
-    severityWeights: { info: 1, warn: 3, error: 10 },
+    severityWeights: { info: 0, warn: 3, error: 10 },
     bands: [
       { upTo: 0, score: 100 },
       { upTo: 3, score: 80 },
@@ -463,6 +467,28 @@ export default defineProbe({
             message: `high fan-in: imported by ${IMPORTERS} local modules, stable: changed in 2 of the last 100 commits`,
           })),
         },
+        score: 100,
+      },
+    },
+    {
+      name: "only-the-churning-hub-costs-points",
+      evidence: { ...layeredRepo(), commit_history: history({ hubTouches: 15 }, HUBS.slice(-1)) },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "src/domain/hours/index.ts" },
+              severity: "warn",
+              message: `high fan-in: imported by ${IMPORTERS} local modules, changed in 15 of the last 100 commits`,
+            },
+            ...HUBS.slice(0, -1).map((hub) => ({
+              location: { path: hub },
+              severity: "info" as const,
+              message: `high fan-in: imported by ${IMPORTERS} local modules, stable: changed in 0 of the last 100 commits`,
+            })),
+          ],
+        },
         score: 80,
       },
     },
@@ -493,7 +519,7 @@ export default defineProbe({
             message: `high fan-in: imported by ${IMPORTERS} local modules (churn unknown: 5 commits of history)`,
           })),
         },
-        score: 80,
+        score: 100,
       },
     },
   ],
