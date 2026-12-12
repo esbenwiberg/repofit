@@ -1,20 +1,20 @@
 {
   "$schema": "https://repofit.dev/schema/baseline.v1.json",
   "version": 1,
-  "acceptedAt": "2026-11-04T20:43:43.962Z",
+  "acceptedAt": "2026-12-12T21:08:14.163Z",
   "corpus": [
     {
       "package": "@esbenwiberg/corpus-default",
-      "version": "2.2.0"
+      "version": "2.4.0"
     }
   ],
-  "fitness": 98.85865175520348,
+  "fitness": 98.61079730405068,
   "dimensions": {
     "context": 99.67567567567568,
     "consistency": 100,
     "cost": 94.82758620689656,
-    "feedback": 98.64864864864865,
-    "latency": 100,
+    "feedback": 98.55072463768116,
+    "latency": null,
     "safety": 100
   },
   "probes": {
@@ -51,7 +51,7 @@
     "readme.commands-runnable": 100,
     "safety.dangerous-script-flags": 100,
     "secrets.dotenv-gitignored": 100,
-    "tests.agent-safe-command": 100,
+    "tests.agent-safe-command": null,
     "tests.deterministic": 100,
     "tests.mutation-configured": 0,
     "tests.runner-configured": 100,
@@ -74,5 +74,407 @@
     "arch.coupling-hotspots": 100,
     "commits.conventional-followed": 100
   },
-  "commit": "f37f5f11453c9ea2875bfded5d3e982c430eb12d"
+  "context": {
+    "agent.generated-paths-protected": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "safety": 0.3
+      }
+    },
+    "agent.guidance-present": {
+      "version": "2.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "agent.harness-adapters-thin": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "consistency": 1,
+        "context": 0.5
+      }
+    },
+    "agent.local-settings-not-committed": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "safety": 0.3
+      }
+    },
+    "agent.nested-guidance-lean": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1,
+        "cost": 0.3
+      }
+    },
+    "agent.nested-guides-routed": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "agent.references-resolve": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1,
+        "consistency": 0.7
+      }
+    },
+    "agent.root-budget": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1,
+        "cost": 0.5
+      }
+    },
+    "agent.root-routes": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "agent.shared-files-portable": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "consistency": 0.7
+      }
+    },
+    "agent.skill-descriptions-trigger": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "agent.skills-present": {
+      "version": "2.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1,
+        "feedback": 0.3
+      }
+    },
+    "agent.skills-single-source": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "consistency": 1
+      }
+    },
+    "arch.doc-present": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "build.configured": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "changelog.strategy-declared": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "consistency": 0
+      }
+    },
+    "ci.configured": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "contracts.machine-readable": {
+      "version": "1.0.0",
+      "tier": "static",
+      "weights": {
+        "context": 1,
+        "feedback": 0.7
+      }
+    },
+    "dead.code-configured": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "deps.audit-configured": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "safety": 1
+      }
+    },
+    "deps.lockfile-present": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "safety": 1
+      }
+    },
+    "docs.contributing-present": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "docs.links-resolved": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "docs.readme-present": {
+      "version": "1.0.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "docs.readme-substance": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "editorconfig.present": {
+      "version": "1.0.0",
+      "tier": "static",
+      "weights": {
+        "consistency": 1
+      }
+    },
+    "format.configured": {
+      "version": "1.2.0",
+      "tier": "static",
+      "weights": {
+        "consistency": 1
+      }
+    },
+    "generated.code-marked": {
+      "version": "1.0.0",
+      "tier": "static",
+      "weights": {
+        "context": 0.5,
+        "cost": 1,
+        "consistency": 0.5
+      }
+    },
+    "hooks.precommit-present": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "lint.configured": {
+      "version": "1.2.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "readme.commands-runnable": {
+      "version": "2.1.0",
+      "tier": "static",
+      "weights": {
+        "context": 1
+      }
+    },
+    "safety.dangerous-script-flags": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "safety": 1
+      }
+    },
+    "secrets.dotenv-gitignored": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "safety": 1
+      }
+    },
+    "tests.agent-safe-command": {
+      "version": "2.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1,
+        "latency": 0.5
+      }
+    },
+    "tests.deterministic": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1,
+        "latency": 0.3
+      }
+    },
+    "tests.mutation-configured": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 0
+      }
+    },
+    "tests.runner-configured": {
+      "version": "1.2.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "types.configured": {
+      "version": "2.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "types.escape-hatches": {
+      "version": "1.1.0",
+      "tier": "static",
+      "weights": {
+        "feedback": 1,
+        "context": 0.3
+      }
+    },
+    "agent.commands-resolve": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "consistency": 1,
+        "context": 0.7
+      }
+    },
+    "arch.fitness-tests-configured": {
+      "version": "1.0.1",
+      "tier": "derived",
+      "weights": {
+        "consistency": 1,
+        "feedback": 0.5
+      }
+    },
+    "ci.runs-build": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "ci.runs-lint": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "ci.runs-tests": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "ci.runs-typecheck": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "docs.adr-presence": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "context": 0
+      }
+    },
+    "gitignore.comprehensive": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "consistency": 1
+      }
+    },
+    "hooks.gates-lint-test-build": {
+      "version": "1.2.0",
+      "tier": "derived",
+      "weights": {
+        "feedback": 1
+      }
+    },
+    "secrets.precommit-scan-configured": {
+      "version": "1.2.0",
+      "tier": "derived",
+      "weights": {
+        "safety": 0
+      }
+    },
+    "size.directory-depth": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "cost": 1
+      }
+    },
+    "size.large-files": {
+      "version": "1.0.1",
+      "tier": "derived",
+      "weights": {
+        "cost": 1
+      }
+    },
+    "size.repo-token-estimate": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "cost": 1
+      }
+    },
+    "specs.present": {
+      "version": "1.1.0",
+      "tier": "derived",
+      "weights": {
+        "context": 1
+      }
+    },
+    "arch.coupling-hotspots": {
+      "version": "1.4.0",
+      "tier": "historical",
+      "weights": {
+        "context": 0.5,
+        "cost": 1,
+        "consistency": 0.5
+      }
+    },
+    "commits.conventional-followed": {
+      "version": "1.0.0",
+      "tier": "historical",
+      "weights": {
+        "consistency": 1
+      }
+    }
+  },
+  "commit": "a545ca2a460dd7f8dc5c32645681d1af35e97196"
 }
