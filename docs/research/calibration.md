@@ -64,8 +64,8 @@ The runner creates disposable copies and leaves source checkouts alone.
 
 ```sh
 npm run build
-node scripts/calibrate-ignore.mjs "$CLONES" development > /tmp/repofit-development.json
+npm run --silent calibrate:ignore -- "$CLONES" development > /tmp/repofit-development.json
 node scripts/calibrate.mjs /tmp/repofit-development.json development
-node scripts/calibrate-ignore.mjs "$CLONES" holdout > /tmp/repofit-holdout.json
+npm run --silent calibrate:ignore -- "$CLONES" holdout > /tmp/repofit-holdout.json
 node scripts/calibrate.mjs /tmp/repofit-holdout.json holdout
 ```
