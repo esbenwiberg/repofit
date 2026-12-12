@@ -2,7 +2,7 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { commandSignals } from "./_shared/command-signals.js";
 import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "1.1.0";
+const PROBE_VERSION = "1.2.0";
 const MAX_README_CHARS = 6_000;
 const MAX_INPUT_CHARS = 14_000;
 
@@ -116,6 +116,17 @@ function findHealthScripts(scripts: Record<string, string>): string[] {
   return Object.keys(scripts).filter((name) => HEALTH_HINTS.some((h) => name.includes(h)));
 }
 
+function setupExcerpt(readme: string) {
+  if (readme.length <= MAX_README_CHARS) return readme;
+  const section =
+    /^#+\s+(?:development|running locally|local dev|build|smoke(?: test)?|verification)\b/im.exec(
+      readme,
+    );
+  if (!section || section.index < MAX_README_CHARS / 2) return readme.slice(0, MAX_README_CHARS);
+  const opening = readme.slice(0, MAX_README_CHARS / 2);
+  return `${opening}\n[...]\n${readme.slice(section.index)}`.slice(0, MAX_README_CHARS);
+}
+
 export default defineProbe({
   id: "runtime.dev-loop-bootable",
   version: PROBE_VERSION,
@@ -147,7 +158,7 @@ export default defineProbe({
       (await ev.files.readText("docs/CONTRIBUTING.md"));
 
     const readmeHasDevSection = readme ? README_SECTION.test(readme) : false;
-    const readmeSlice = readme ? readme.slice(0, MAX_README_CHARS) : "";
+    const readmeSlice = readme ? setupExcerpt(readme) : "";
 
     if (
       bootFilesFound.length === 0 &&

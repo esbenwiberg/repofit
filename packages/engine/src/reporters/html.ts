@@ -48,7 +48,7 @@ export function renderHtml(input: ReportInput): string {
 </section>
 
 ${input.verdict.reasons.length ? `<section class="reasons"><strong>Gate failures</strong><span>${input.verdict.reasons.map(esc).join(" · ")}</span></section>` : ""}
-${input.notices?.length ? `<details class="notes"><summary>Evidence and baseline · ${input.notices.length} notices</summary><ul>${input.notices.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
+${input.notices?.length ? `<details class="notes"><summary>Evidence and baseline · ${input.notices.length} ${input.notices.length === 1 ? "notice" : "notices"}</summary><ul>${input.notices.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
 ${opportunities.length > 0 ? opportunitiesSection(opportunities) : ""}
 
 <main>

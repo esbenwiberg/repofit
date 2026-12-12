@@ -2,12 +2,17 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { sampleSize } from "./_shared/sampling.js";
 import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "2.1.0";
+const PROBE_VERSION = "2.2.0";
 const MAX_SOURCE_FILES = 30;
-const MAX_TEST_FILES = 30;
+const MAX_TEST_FILES = 15;
 const MAX_INPUT_CHARS = 12_000;
 
-import { isProjectSource, isTestFile, spreadPaths } from "./_shared/test-discovery.js";
+import {
+  isProjectSource,
+  isTestFile,
+  spreadPaths,
+  testEvidenceLines,
+} from "./_shared/test-discovery.js";
 
 const RUBRIC = {
   task: "Assess only the sampled public interfaces and behavioral test evidence. Omitted symbols or references do not establish gaps in the full suite.",
@@ -148,17 +153,11 @@ export default defineProbe({
     for (const p of testsToScan) {
       const text = await ev.files.readText(p);
       if (!text) continue;
-      const calls = extract(
-        text,
-        /\b(?:expect|assert\w*|Assert\.\w+|spawnSync|execFileSync|subprocess\.run|t\.Errorf|t\.Fatalf)\b/,
-      );
-      const scenarios = extract(text, /\b(?:it|test|describe)\s*\(|\b(?:def test_|func Test)/);
       const lines = [
-        scenarios[0],
-        calls[0],
+        ...testEvidenceLines(text),
+        ...extract(text, /\b(?:spawnSync|execFileSync|subprocess\.run)\s*\(/),
         ...extractTestReferences(p, text),
-        ...calls.slice(1),
-      ].filter(Boolean);
+      ];
       if (lines.length)
         importLines.push(
           `${p}: ${lines.join("\n")}`.slice(

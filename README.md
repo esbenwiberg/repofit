@@ -272,7 +272,9 @@ node packages/engine/dist/cli/index.js check --json
 `npm run demo` builds both workspaces and runs a targeted probe against this
 repo, so the CLI produces a real reading without requiring external services.
 `npm run smoke` compiles the engine and runs the built CLI's `--version`
-entrypoint. For probe behavior, use the fixture suite and targeted scans:
+entrypoint. Expect `repofit <version>` and exit code 0. A build or startup
+failure exits nonzero. Neither command starts a server that needs cleanup.
+For probe behavior, use the fixture suite and targeted scans:
 
 ```bash
 npm test

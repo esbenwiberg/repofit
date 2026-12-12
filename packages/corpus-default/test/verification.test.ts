@@ -1,9 +1,12 @@
-import type { SizeStatsFile } from "@esbenwiberg/repofit/sdk";
+import type { Probe, SizeStatsFile } from "@esbenwiberg/repofit/sdk";
 import { runFixture } from "@esbenwiberg/repofit/sdk";
 import { describe, expect, test } from "vitest";
 import { commandSignals } from "../src/probes/_shared/command-signals.js";
 import { discoverTests, testExcerpts } from "../src/probes/_shared/test-discovery.js";
+import loop from "../src/probes/runtime-dev-loop-bootable.js";
 import specs from "../src/probes/specs-present.js";
+import traceability from "../src/probes/specs-test-traceability.js";
+import surface from "../src/probes/tests-cover-public-surface.js";
 import deterministic from "../src/probes/tests-deterministic.js";
 
 function file(path: string): SizeStatsFile {
@@ -93,4 +96,71 @@ test.each([
     expect: { reading: { kind: "predicate", value }, score: value ? 100 : 0 },
   });
   expect(outcome.ok, outcome.reason).toBe(true);
+});
+
+async function judgeInput(probe: Probe, files: Record<string, string>) {
+  let input = "";
+  const result = await runFixture(
+    {
+      ...probe,
+      score: { kind: "predicate", direction: "positive" },
+      async detect(ev) {
+        const reading = await probe.detect({
+          ...ev,
+          judge: {
+            ...ev.judge,
+            score(req) {
+              input = req.input;
+              return ev.judge.score(req);
+            },
+          },
+        });
+        return { kind: "predicate", value: reading.kind === "judge" };
+      },
+    },
+    {
+      name: "sampled evidence",
+      evidence: {
+        files,
+        size_stats: { files: Object.keys(files).map(file) },
+        judge: {},
+        agent_config: { guidance: [] },
+      },
+      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+    },
+  );
+  expect(result.ok, result.reason).toBe(true);
+  return input;
+}
+
+test("bounded judge samples show test behavior even when imports mention expect first", async () => {
+  const files: Record<string, string> = {
+    "src/cli.ts": 'program.command("check");',
+    "specs/check.md": "Reject invalid data. See tests/z-last.test.ts.",
+  };
+  const body = [
+    'import { expect, test } from "vitest";',
+    'describe("suite", () => {',
+    'test("rejects bad input", () => {',
+    "expect(result.exitCode).toBe(1);",
+    "}); });",
+  ].join("\n");
+  for (let i = 0; i < 50; i++) files[`tests/${i}.test.ts`] = body;
+  files["tests/z-last.test.ts"] = body.replace("result.exitCode", "last.exitCode");
+  const trace = await judgeInput(traceability, files);
+  expect(trace).toContain("tests/z-last.test.ts\ntest(");
+  expect(trace).toContain("expect(last.exitCode).toBe(1)");
+  expect(trace.length).toBeLessThanOrEqual(18000);
+  const api = await judgeInput(surface, files);
+  expect(api).toContain("expect(result.exitCode).toBe(1)");
+  expect(api.length).toBeLessThanOrEqual(12000);
+});
+
+test("samples a late development section while keeping setup context", async () => {
+  const input = await judgeInput(loop, {
+    "README.md": `# Quickstart\nnpm ci\n${"a".repeat(9000)}\n## Development\nnpm run smoke exits 0`,
+  });
+  expect(input).toContain("npm ci");
+  expect(input).toContain("npm run smoke exits 0");
+  expect(input.length).toBeLessThanOrEqual(14000);
 });

@@ -87,3 +87,33 @@ export async function testExcerpts(files: FilesEvidence, paths: string[]) {
     .slice(0, 18000);
   return { coverage, input };
 }
+
+// Give a behavior and a nearby assertion space before imports or setup.
+// These lines are clues for review, not proof the test runs or passes.
+export function testEvidenceLines(text: string) {
+  const snippets: string[] = [];
+  let title = "";
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (/^(?:import\b|from\b|\/\/|\/\*|\*|#)/.test(line)) continue;
+    if (
+      /^(?:(?:it|test|scenario|context)(?:\.\w+)*\s*\(|(?:async\s+)?def test_|func Test|(?:[\w]+\s+)*(?:void|Task|fun|fn)\s+\w+\s*\()/.test(
+        line,
+      )
+    ) {
+      if (title) snippets.push(title);
+      title = line.slice(0, 100);
+    }
+    const match =
+      /\b(?:expect(?:\.\w+)?\s*\(|assert(?:\w+|\.\w+|_\w+!)?\s*(?:\(|\s+\S)|Assert\.\w+\s*\(|t\.(?:Error|Fatal)f?\s*\()/.exec(
+        line,
+      );
+    if (!match) continue;
+    const assertion = line.slice(match.index, match.index + 160);
+    const pair =
+      title && !title.includes(assertion) ? `${title}\n${assertion}` : title || assertion;
+    return [pair, ...snippets.slice(0, 2)];
+  }
+  if (title) snippets.push(title);
+  return snippets.slice(0, 3);
+}

@@ -2,7 +2,7 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { sampleSize } from "./_shared/sampling.js";
 import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "1.1.0";
+const PROBE_VERSION = "1.2.0";
 const MAX_SPECS = 5;
 const MAX_TEST_FILES = 40;
 const MAX_CHARS_PER_SPEC = 2_500;
@@ -10,11 +10,7 @@ const MAX_INPUT_CHARS = 18_000;
 
 import { discoverSpecs } from "./_shared/spec-discovery.js";
 
-import { discoverTests, excerpt } from "./_shared/test-discovery.js";
-
-const TEST_NAME_LINE = /\b(?:test|it|describe|scenario|context)\s*\(\s*["'`]([^"'`]{4,120})["'`]/i;
-const PY_TEST_NAME = /^\s*def\s+(test_[a-zA-Z0-9_]+)/;
-const GO_TEST_NAME = /^\s*func\s+(Test[A-Za-z0-9_]+)\s*\(/;
+import { discoverTests, excerpt, testEvidenceLines } from "./_shared/test-discovery.js";
 
 const RUBRIC = {
   task: "Judge whether acceptance criteria and scenario facts in the repo's specs are traceable to executable tests.",
@@ -41,22 +37,6 @@ const RUBRIC = {
     },
   ],
 } as const;
-
-function extractInterestingTestLines(text: string): string[] {
-  const out: string[] = [];
-  for (const line of text.split(/\n/)) {
-    const trimmed = line.trim();
-    if (
-      TEST_NAME_LINE.test(trimmed) ||
-      PY_TEST_NAME.test(trimmed) ||
-      GO_TEST_NAME.test(trimmed) ||
-      /\b(?:void|Task|fun|fn)\s+\w+\s*\(|\b(?:expect|assert\w*|Assert\.\w+)\b/.test(trimmed)
-    ) {
-      out.push(trimmed.slice(0, 150));
-    }
-  }
-  return out;
-}
 
 export default defineProbe({
   id: "specs.test-traceability",
@@ -101,24 +81,18 @@ export default defineProbe({
       if (chars >= MAX_INPUT_CHARS) break;
     }
 
+    const specText = specs.map((s) => `## ${s.path}\n${s.text}`).join("\n\n---\n\n");
+    // Reserve room for headings and prioritize exact references in the sampled specs.
+    const budget = MAX_INPUT_CHARS - specText.length - 400;
+    const limit = Math.min(MAX_TEST_FILES, testPaths.length, Math.floor(budget / 320));
+    const perTest = limit > 0 ? Math.floor(budget / limit) - 2 : 0;
+    const referenced = testPaths.filter((p) => specText.includes(p));
     const tests: string[] = [];
-    const perTest = Math.floor(
-      (MAX_INPUT_CHARS - 14000) / Math.min(testPaths.length, MAX_TEST_FILES),
-    );
-    for (const p of testPaths.slice(0, MAX_TEST_FILES)) {
+    for (const p of new Set([...referenced, ...testPaths])) {
+      if (tests.length >= limit) break;
       const text = await ev.files.readText(p);
       if (!text) continue;
-      const names = extractInterestingTestLines(text);
-      tests.push(
-        `${p}${
-          names.length
-            ? `\n${names
-                .slice(0, 4)
-                .map((n) => `  ${n}`)
-                .join("\n")}`
-            : ""
-        }`.slice(0, perTest),
-      );
+      tests.push([p, ...testEvidenceLines(text)].join("\n").slice(0, perTest));
     }
 
     if (specs.length === 0) {
@@ -129,11 +103,11 @@ export default defineProbe({
     const coverage = `Sampled ${sampleSize(specs.length, specPaths.length, "spec")} and ${sampleSize(tests.length, testPaths.length, "test file")}`;
     const input = [
       coverage,
-      "Judge only visible excerpts. Accept matching behavior, even when names differ.",
+      "Judge only visible excerpts. Omitted assertions are unknown. Accept matching behavior, even when names differ.",
       "# Specs",
-      specs.map((s) => `## ${s.path}\n${s.text}`).join("\n\n---\n\n"),
+      specText,
       "",
-      "# Test files and test names",
+      "# Test files, scenarios and sampled assertions",
       tests.join("\n\n"),
     ]
       .join("\n")
