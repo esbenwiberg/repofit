@@ -5,6 +5,20 @@
   "gate": {
     "mode": "ratchet"
   },
+  "toolchain": {
+    "commands": {
+      "secrets": [
+        "gitleaks",
+        "git",
+        "--log-opts=--all --diff-merges=first-parent",
+        "--redact",
+        "--no-banner",
+        "--exit-code",
+        "42",
+        "."
+      ]
+    }
+  },
   "dimensions": {
     "consistency": {
       "probes": {

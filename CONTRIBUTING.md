@@ -43,27 +43,37 @@ pins corpora, gates, and ratchets, see
 
 ## Dogfood policy
 
-repofit gates itself in CI via `repofit check --ci`. The static/derived/
-historical tiers run by default; executed-tier probes (latency.*,
-*.clean, branch-protection) are intentionally not part of the CI gate
-to keep the pipeline fast — run them locally with
-`npx repofit --include executed`.
+The default gate compares static, derived and historical evidence. When an
+Anthropic key is available, CI also runs the executed and reasoned tiers.
+The ratchet compares probes scored in both scans, so newly measured evidence
+does not automatically gate a change.
 
-`repofit.config.json` pins the corpus and disables three probes that
-don't apply:
+CI independently checks the fetched Git history using the checksum-pinned
+[Gitleaks release](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1).
+The local pre-commit hook scans staged changes when Gitleaks is installed.
+For the same history scan as CI, install Gitleaks 8.30.1 and build repofit,
+then run the following command.
 
-- `changelog.strategy-declared` — repofit deliberately has no CHANGELOG
-  discipline pre-v1; release notes will be written manually at ship.
-- `docs.adr-presence` — design decisions live in `docs/design/`, which
-  serves the same purpose but doesn't match the ADR file convention
-  the probe looks for.
-- `secrets.precommit-scan-configured` — the probe matches well-known
-  scanners (gitleaks, secretlint, etc); repofit's `.githooks/pre-commit`
-  runs a hand-rolled scanner that the probe can't recognize.
+```bash
+node packages/engine/dist/cli/index.js check --include executed --probe secrets.scan-clean
+```
 
-If you disagree with a disable, the right path is to propose either a
-probe improvement (so the probe matches reality) or a real fix (e.g.
-swap in a recognized scanner).
+This checks diffs reachable from local refs, including merge changes against
+the first parent. A shallow clone limits coverage. Uncommitted files are
+outside this check. Exit 42 from Gitleaks indicates findings. Other nonzero
+codes indicate a scanner error. CI runs Gitleaks directly so either blocks
+the build even with no baseline for this probe.
+
+For a separate read-only check of the GitHub default branch, use a trusted
+checkout with a scoped `GH_TOKEN` or `GITHUB_TOKEN` and run
+`node packages/engine/dist/cli/index.js check --include executed --probe git.branch-protection`.
+Missing access may produce an unavailable result.
+
+The exact corpus pin and four project-specific overrides are in
+[`repofit.config.json`](repofit.config.json). Changelog strategy, ADR presence,
+mutation testing and pre-commit scanner configuration remain advisory here.
+The repository keeps release notes under `docs/release/` and decisions under
+`docs/adr/`.
 
 ## Submitting
 
