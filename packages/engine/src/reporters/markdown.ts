@@ -1,5 +1,6 @@
 import type { ProbeResult } from "../runner/tiered.js";
 import { buildReport, type DimensionReport, type FitnessBlock, type ReportInput } from "./json.js";
+import { needsFix } from "./status.js";
 
 export function renderMarkdown(input: ReportInput): string {
   const report = buildReport(input);
@@ -7,6 +8,11 @@ export function renderMarkdown(input: ReportInput): string {
 
   lines.push(headline(report.verdict, report.fitness));
   lines.push("");
+  lines.push(
+    ...[...input.verdict.reasons, ...(input.notices ?? [])].map(
+      (n) => `> ${n.replace(/[\r\n]/g, " ")}\n`,
+    ),
+  );
   lines.push(dimensionTable(report.dimensions));
   lines.push("");
 
@@ -34,7 +40,7 @@ function headline(verdict: "pass" | "fail" | "advisory", fitness: FitnessBlock):
 function dimensionTable(dims: Record<string, DimensionReport>): string {
   const rows = Object.entries(dims).map(([id, d]) => {
     const name = capitalize(id) + (d.gating ? " (gating)" : "");
-    const score = d.score === null ? "—" : `${d.score}`;
+    const score = d.unmeasured ? "unmeasured" : d.score === null ? "—" : `${d.score}`;
     const delta = formatDelta(d);
     return `| ${name} | ${score} | ${delta} | ${d.probeCount} |`;
   });
@@ -74,11 +80,7 @@ function footerLine(report: ReturnType<typeof buildReport>): string {
 }
 
 function needsAttention(results: ProbeResult[]): ProbeResult[] {
-  const out = results.filter((r) => {
-    if (r.reading.kind === "na" || r.reading.kind === "error") return false;
-    if (r.reading.kind === "predicate") return !r.reading.value;
-    return r.score !== null && r.score < 100;
-  });
+  const out = results.filter(needsFix);
   out.sort((a, b) => (a.score ?? 0) - (b.score ?? 0));
   return out.slice(0, 8);
 }

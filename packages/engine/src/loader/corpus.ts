@@ -32,11 +32,15 @@ const DEFAULT_CORPUS_PACKAGE = "@esbenwiberg/corpus-default";
 
 export type LoadCorporaOptions = {
   packages?: string[];
+  pins?: { package: string; version: string }[];
 };
 
 export async function loadCorpora(opts: LoadCorporaOptions = {}): Promise<LoadedCorpus> {
-  const packages =
-    opts.packages && opts.packages.length > 0 ? opts.packages : [DEFAULT_CORPUS_PACKAGE];
+  const packages = opts.pins?.length
+    ? opts.pins.map((p) => p.package)
+    : opts.packages && opts.packages.length > 0
+      ? opts.packages
+      : [DEFAULT_CORPUS_PACKAGE];
 
   const loaded: { pkg: string; mod: CorpusModule }[] = [];
   for (const pkg of packages) {
@@ -52,6 +56,11 @@ export async function loadCorpora(opts: LoadCorporaOptions = {}): Promise<Loaded
     if (!Array.isArray(mod.dimensions) || mod.dimensions.length === 0) {
       throw new Error(`corpus '${pkg}' exports no dimensions`);
     }
+    const pin = opts.pins?.find((p) => p.package === pkg);
+    if (pin && pin.version !== mod.meta?.version)
+      throw new Error(
+        `Corpus version mismatch for ${pkg}: configured ${pin.version}, installed ${mod.meta?.version ?? "unknown"}. Install the pinned version or review and update the config.`,
+      );
     loaded.push({ pkg, mod });
   }
 

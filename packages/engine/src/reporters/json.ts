@@ -1,12 +1,16 @@
 import type { Aggregated, DimensionResult } from "../aggregator/index.js";
 import { VERSION } from "../index.js";
+import type { ProbeContext } from "../loader/baseline.js";
 import type { CorpusPin, GateMode } from "../loader/config.js";
 import type { LoadedCorpus } from "../loader/corpus.js";
 import type { EffectiveDimension } from "../loader/effective-dimensions.js";
 import type { ProbeResult } from "../runner/tiered.js";
 import type { CommandExecution, Reading, ToolchainStack } from "../sdk/types.js";
+import type { compareScan } from "../verdict/comparison.js";
 import type { Drift } from "../verdict/drift.js";
 import type { Verdict } from "../verdict/index.js";
+import { passes } from "./status.js";
+import type { workspaceSummary } from "./workspaces.js";
 
 const REPORT_SCHEMA_VERSION = 1;
 
@@ -14,7 +18,12 @@ export type ReportInput = {
   cwd: string;
   commit?: string;
   corpus: LoadedCorpus;
-  config: { gateMode: GateMode; include?: readonly string[] };
+  workspaces?: ReturnType<typeof workspaceSummary>;
+  runtime?: { platform: string; arch: string; node: string; cache: string };
+  comparison?: ReturnType<typeof compareScan>["comparison"];
+  notices?: string[];
+  context?: Record<string, ProbeContext>;
+  config: { profile?: string; gateMode: GateMode; include?: readonly string[] };
   aggregated: Aggregated;
   effectiveDimensions?: EffectiveDimension[];
   results: ProbeResult[];
@@ -44,6 +53,7 @@ export type DimensionReport = {
   weight: number;
   gating: boolean;
   probeCount: number;
+  unmeasured?: boolean;
 };
 
 export type ProbeReport = {
@@ -51,6 +61,10 @@ export type ProbeReport = {
   version: string;
   tier: string;
   reading: Reading;
+  coverage?: string[];
+  judgeInput?: ProbeResult["judgeInput"];
+  waived?: ProbeResult["waived"];
+  advisory?: boolean;
   score: number | null;
   baseline: number | null;
   delta: number | null;
@@ -63,8 +77,14 @@ export type Report = {
   ranAt: string;
   commit: string | null;
   corpus: CorpusPin[];
-  config: { gateMode: GateMode; include?: readonly string[] };
+  workspaces?: ReturnType<typeof workspaceSummary>;
+  runtime?: { platform: string; arch: string; node: string; cache: string };
+  comparison?: ReturnType<typeof compareScan>["comparison"];
+  notices?: string[];
+  context?: Record<string, ProbeContext>;
+  config: { profile?: string; gateMode: GateMode; include?: readonly string[] };
   fitness: FitnessBlock;
+  reasons?: string[];
   verdict: "pass" | "fail" | "advisory";
   dimensions: Record<string, DimensionReport>;
   probes: ProbeReport[];
@@ -93,10 +113,18 @@ export function buildReport(input: ReportInput): Report {
     tool: { name: "repofit", version: VERSION },
     ranAt: input.ranAt ?? new Date().toISOString(),
     commit: input.commit ?? null,
-    corpus: [{ package: input.corpus.name, version: input.corpus.version }],
+    corpus: input.corpus.sources?.length
+      ? input.corpus.sources
+      : [{ package: input.corpus.name, version: input.corpus.version }],
     config: input.config,
+    ...(input.workspaces ? { workspaces: input.workspaces } : {}),
+    ...(input.runtime ? { runtime: input.runtime } : {}),
     fitness: fitnessBlock(input.aggregated.fitness, input.baseline?.fitness ?? null),
     verdict: verdictLabel(input.verdict),
+    ...(input.verdict.reasons.length ? { reasons: input.verdict.reasons } : {}),
+    ...(input.comparison ? { comparison: input.comparison } : {}),
+    ...(input.notices?.length ? { notices: input.notices } : {}),
+    ...(input.context ? { context: input.context } : {}),
     dimensions,
     probes,
     drift: input.drift,
@@ -119,6 +147,7 @@ function dimensionEntry(d: DimensionResult, baseline: number | null): DimensionR
     weight: d.weight,
     gating: d.gating,
     probeCount: d.probeCount,
+    ...(d.unmeasured ? { unmeasured: true } : {}),
   };
 }
 
@@ -128,6 +157,10 @@ function probeEntry(r: ProbeResult, baseline: number | null): ProbeReport {
     version: r.probe.version,
     tier: r.probe.tier,
     reading: r.reading,
+    ...(r.coverage ? { coverage: r.coverage } : {}),
+    ...(r.judgeInput ? { judgeInput: r.judgeInput } : {}),
+    ...(r.waived ? { waived: r.waived } : {}),
+    ...(r.advisory ? { advisory: true } : {}),
     score: roundScore(r.score),
     baseline: roundScore(baseline),
     delta: deltaInt(r.score, baseline),
@@ -152,12 +185,8 @@ function summarize(results: ProbeResult[]): Report["summary"] {
       case "error":
         summary.error += 1;
         break;
-      case "predicate":
-        if (r.reading.value) summary.pass += 1;
-        else summary.fail += 1;
-        break;
       default:
-        if (r.score !== null && r.score >= 50) summary.pass += 1;
+        if (passes(r)) summary.pass += 1;
         else summary.fail += 1;
         break;
     }

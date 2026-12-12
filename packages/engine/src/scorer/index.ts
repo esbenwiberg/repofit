@@ -47,13 +47,16 @@ function scoreBands(value: number, bands: Band[]): number {
   throw new Error("bands exhausted without a fallback band (last band must omit `upTo`)");
 }
 
-function sumSeverityWeights(items: InventoryItem[], weights: Record<Severity, number>): number {
+export function sumSeverityWeights(
+  items: InventoryItem[],
+  weights: Record<Severity, number>,
+): number {
   let total = 0;
   for (const item of items) total += weights[item.severity] ?? 0;
   return total;
 }
 
-function distributionStat(
+export function distributionStat(
   samples: number[],
   stat: "mean" | "median" | "p95" | "p99" | "max",
 ): number {

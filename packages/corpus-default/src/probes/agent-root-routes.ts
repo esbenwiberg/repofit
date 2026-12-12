@@ -7,27 +7,24 @@ import {
   resolvePathReference,
   skillNames,
 } from "./_shared/agent-references.js";
-import { canonicalRoot, dirname, trackedTree } from "./_shared/agent-tree.js";
+import { canonicalRoot, trackedTree } from "./_shared/agent-tree.js";
+import { dirname } from "./_shared/repo-path.js";
 
 export default defineProbe({
   id: "agent.root-routes",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["agent_config", "files", "size_stats"],
 
   rationale: `
-    A small root is only useful if it routes: links to scoped guides,
-    skills, docs and the places a task starts. A 1.4 KB root with no
-    pointers is thin, not lean; the agent has nowhere to go next. This
-    counts the distinct repository-internal references in the canonical
-    root that actually resolve: markdown links, backticked paths,
-    \`/skill\` mentions that match a skill, and \`@include\` lines. Broken
-    ones are not counted here; \`agent.references-resolve\` reports them.
+    Count resolving links, skills, imports and paths in the canonical guide.
+    The bands express a routing preference. A reference count alone cannot
+    tell which tasks get adequate coverage.
   `,
 
   remediation:
-    "Turn the root into a routing table: for each kind of task, name the scoped `AGENTS.md`, skill (`/name`), design doc or script to read first. Link with relative markdown links or backticked paths so the pointers can be checked.",
+    "Connect each recurring task to the most useful file, script or skill. One precise link may cover the needs of a small project. Only add routes that prevent real mistakes.",
 
   async detect(ev) {
     const root = await canonicalRoot(ev.agent_config, ev.files);

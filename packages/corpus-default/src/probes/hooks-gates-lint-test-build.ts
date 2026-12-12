@@ -1,139 +1,94 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
-
-const HOOK_PATHS = [
-  ".husky/pre-commit",
-  ".husky/pre-push",
-  ".githooks/pre-commit",
-  ".githooks/pre-push",
-  ".pre-commit-config.yaml",
-  ".pre-commit-config.yml",
-];
-
-const SH_PATH = /([A-Za-z0-9_./-]+\.sh)\b/g;
+import { hookCommands } from "./_shared/hooks.js";
 
 const GATES = [
   {
     id: "lint",
     patterns: [
-      /\blint\b/i,
-      /\bbiome\s+(?:check|lint)\b/i,
-      /\beslint\b/i,
-      /\bruff\s+check\b/i,
-      /\bflake8\b/i,
-      /\bpylint\b/i,
-      /\bgolangci-lint\b/i,
-      /\bgo\s+vet\b/i,
-      /\bcargo\s+clippy\b/i,
-      /\brubocop\b/i,
-      /\bstandardrb\b/i,
+      /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?lint\b/i,
+      /^biome\s+(?:check|lint)\b/i,
+      /^eslint\b/i,
+      /^ruff\s+check\b/i,
+      /^flake8\b/i,
+      /^pylint\b/i,
+      /^golangci-lint\b/i,
+      /^go\s+vet\b/i,
+      /^cargo\s+clippy\b/i,
+      /^rubocop\b/i,
+      /^standardrb\b/i,
     ],
   },
   {
     id: "format",
     patterns: [
-      /\bformat\b/i,
-      /\bprettier\b/i,
-      /\bbiome\s+format\b/i,
-      /\bruff\s+format\b/i,
-      /\bblack\b/i,
-      /\bgofmt\b/i,
-      /\bcargo\s+fmt\b/i,
-      /\bdotnet\s+format\b/i,
+      /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?format\b/i,
+      /^prettier\b/i,
+      /^biome\s+format\b/i,
+      /^ruff\s+format\b/i,
+      /^black\b/i,
+      /^gofmt\b/i,
+      /^cargo\s+fmt\b/i,
+      /^dotnet\s+format\b/i,
     ],
   },
   {
     id: "test",
     patterns: [
-      /\btest\b/i,
-      /\bvitest\b/i,
-      /\bjest\b/i,
-      /\bpytest\b/i,
-      /\bgo\s+test\b/i,
-      /\bcargo\s+test\b/i,
-      /\bmvn\s+(?:test|verify)\b/i,
-      /\bgradle\s+test\b/i,
-      /\bdotnet\s+test\b/i,
-      /\brspec\b/i,
-      /\bminitest\b/i,
+      /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?test\b/i,
+      /^vitest\b/i,
+      /^jest\b/i,
+      /^pytest\b/i,
+      /^go\s+test\b/i,
+      /^cargo\s+test\b/i,
+      /^mvn\s+(?:test|verify)\b/i,
+      /^gradle\s+test\b/i,
+      /^dotnet\s+test\b/i,
+      /^rspec\b/i,
+      /^minitest\b/i,
     ],
   },
   {
     id: "typecheck",
-    patterns: [/\btypecheck\b/i, /\btsc\b/i, /\bmypy\b/i, /\bpyright\b/i],
+    patterns: [
+      /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?typecheck\b/i,
+      /^tsc\b/i,
+      /^mypy\b/i,
+      /^pyright\b/i,
+    ],
   },
   {
     id: "build",
     patterns: [
-      /\bbuild\b/i,
-      /\bgo\s+build\b/i,
-      /\bcargo\s+build\b/i,
-      /\bmvn\s+(?:package|install)\b/i,
-      /\bgradle\s+build\b/i,
-      /\bdotnet\s+build\b/i,
+      /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?)?build\b/i,
+      /^go\s+build\b/i,
+      /^cargo\s+build\b/i,
+      /^mvn\s+(?:package|install)\b/i,
+      /^gradle\s+build\b/i,
+      /^dotnet\s+build\b/i,
     ],
   },
 ];
 
-function basename(p: string): string {
-  return p.split("/").pop() ?? p;
-}
-
-function resolveSiblings(hookPath: string, ref: string, allFiles: string[]): string[] {
-  const ext = basename(ref);
-  if (!ext.endsWith(".sh")) return [];
-  const hookDir = hookPath.split("/").slice(0, -1).join("/");
-  return allFiles.filter((p) => {
-    if (basename(p) !== ext) return false;
-    return hookDir.length === 0 || p.startsWith(`${hookDir}/`);
-  });
-}
-
 export default defineProbe({
   id: "hooks.gates-lint-test-build",
-  version: "1.1.0",
+  version: "1.2.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "derived",
-  evidence: ["files", "size_stats"],
+  evidence: ["node_package", "files", "size_stats"],
 
   rationale: `
-    A pre-commit hook that only formats but doesn't lint, test, or
-    typecheck doesn't prevent broken code from landing — it just prevents
-    badly-formatted broken code. This probe inspects the hook (and any
-    sibling scripts it sources) and counts how many of the canonical
-    gates — lint, format, typecheck, test, build — are actually invoked.
+    Counts verification commands referenced by pre-commit and pre-push hooks, including their immediate helper scripts. Installation, conditional execution and exit handling still need verification.
   `,
 
   remediation:
-    "Extend your pre-commit hook to run all five gates: lint, format check, typecheck, test, build. The shorter the loop the agent feels, the faster mistakes are caught — running them locally before commit beats waiting for CI.",
+    "Keep local checks fast and focused on changed code. Put slower checks in pre-push or CI and confirm they reject a failing change.",
 
   async detect(ev) {
-    const allFiles = ev.size_stats.files.map((f) => f.path);
-    let combinedHookText = "";
-    const visited = new Set<string>();
-    let foundAnyHook = false;
-
-    for (const path of HOOK_PATHS) {
-      const raw = await ev.files.readText(path);
-      if (!raw) continue;
-      foundAnyHook = true;
-      combinedHookText += `\n${raw}`;
-      for (const m of raw.matchAll(SH_PATH)) {
-        const ref = m[1];
-        if (!ref) continue;
-        for (const sibling of resolveSiblings(path, ref, allFiles)) {
-          if (visited.has(sibling)) continue;
-          visited.add(sibling);
-          const text = await ev.files.readText(sibling);
-          if (text) combinedHookText += `\n${text}`;
-        }
-      }
-    }
-
-    if (!foundAnyHook) {
-      return { kind: "na", reason: "no git hook found" };
-    }
-
-    const gatesHit = GATES.filter((g) => g.patterns.some((p) => p.test(combinedHookText)));
+    const { found, commands } = await hookCommands(ev, true);
+    if (!found) return { kind: "na", reason: "no git hook found" };
+    const gatesHit = GATES.filter((g) =>
+      commands.some((command) => g.patterns.some((p) => p.test(command))),
+    );
     return { kind: "count", value: gatesHit.length };
   },
 
@@ -150,6 +105,25 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "lefthook-pre-push",
+      evidence: {
+        files: { "lefthook.yml": "pre-push:\n  jobs:\n    - run: npm run lint && npm test\n" },
+      },
+      expect: { reading: { kind: "count", value: 2 }, score: 60 },
+    },
+    {
+      name: "simple-git-hooks-package-config",
+      evidence: {
+        node_package: { present: true, raw: { "simple-git-hooks": { "pre-commit": "npm test" } } },
+      },
+      expect: { reading: { kind: "count", value: 1 }, score: 30 },
+    },
+    {
+      name: "comment-and-echo-only",
+      evidence: { files: { ".husky/pre-commit": "# npm run lint && npm test\necho typecheck\n" } },
+      expect: { reading: { kind: "count", value: 0 }, score: 0 },
+    },
     {
       name: "no-hook",
       evidence: {

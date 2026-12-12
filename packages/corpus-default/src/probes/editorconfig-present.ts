@@ -11,6 +11,6 @@ export default fileExists({
     formatting across files.
   `,
   remediation:
-    "Add an `.editorconfig` at the repo root with at minimum `indent_style`, `indent_size`, `end_of_line`, and `insert_final_newline`. See https://editorconfig.org for the format.",
+    "Check the existing formatter and project policy. When editors need a shared fallback, preview a matching .editorconfig with repofit apply --probe editorconfig.present and check a representative diff.",
   path: ".editorconfig",
 });

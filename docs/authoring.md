@@ -1,6 +1,6 @@
 # Authoring custom probes
 
-`repofit` ships with a [default corpus](../packages/corpus-default/) of 58
+`repofit` ships with a [default corpus](../packages/corpus-default/) of 84
 probes, but the framework is meant to be extended. This guide walks through
 authoring your own probes for a custom corpus.
 

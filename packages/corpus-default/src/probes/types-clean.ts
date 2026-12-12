@@ -1,8 +1,9 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { incompleteCheck } from "./_shared/command-outcome.js";
 
 export default defineProbe({
   id: "types.clean",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "executed",
   evidence: ["toolchain", "commands"],
@@ -16,7 +17,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Run the typecheck for your stack and fix every reported error. Don't suppress with `@ts-ignore` / `# type: ignore` casts without justification — those are a tax the agent pays every time it tries to reason about the surrounding code. Add a pre-commit hook or CI gate so the tree stays type-clean.",
+    "Reproduce the first diagnostic using the same compiler and project configuration. Correct the incompatible types, then rerun the check without widening suppressions.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.typecheck;
@@ -24,17 +25,33 @@ export default defineProbe({
       return {
         kind: "na",
         reason:
-          "no typecheck command — declare commands.typecheck in repofit.config.json, or configure a type-checker for your stack (e.g. tsc, mypy)",
+          ev.toolchain.commandNotes?.typecheck ??
+          "no typecheck command — declare toolchain.commands.typecheck in repofit.config.json, or configure a type-checker for your stack (e.g. tsc, mypy)",
       };
     }
-    const run = await ev.commands.run({ argv: cmd.argv, timeoutMs: 300_000 });
-    if (run.timedOut) return { kind: "na", reason: "typecheck timed out" };
-    return { kind: "predicate", value: run.exitCode === 0 };
+    const run = await ev.commands.run({
+      argv: cmd.argv,
+      killProcessGroup: true,
+      timeoutMs: 300_000,
+    });
+    const failure = incompleteCheck("typecheck", run);
+    if (failure) return failure;
+    return run.exitCode === 0
+      ? { kind: "predicate", value: true }
+      : { kind: "predicate", value: false, detail: `typecheck exited ${run.exitCode}` };
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "command-timed-out",
+      evidence: {
+        toolchain: { commands: { typecheck: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: true }],
+      },
+      expect: { reading: { kind: "error", error: "typecheck command timed out" }, score: null },
+    },
     {
       name: "no-typecheck-command",
       evidence: { toolchain: { primary: null } },
@@ -42,7 +59,7 @@ export default defineProbe({
         reading: {
           kind: "na",
           reason:
-            "no typecheck command — declare commands.typecheck in repofit.config.json, or configure a type-checker for your stack (e.g. tsc, mypy)",
+            "no typecheck command — declare toolchain.commands.typecheck in repofit.config.json, or configure a type-checker for your stack (e.g. tsc, mypy)",
         },
         score: null,
       },
@@ -73,7 +90,10 @@ export default defineProbe({
         },
         commands: [{ argv: ["mypy", "."], exitCode: 1, durationMs: 2000 }],
       },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: {
+        reading: { kind: "predicate", value: false, detail: "typecheck exited 1" },
+        score: 0,
+      },
     },
   ],
 });

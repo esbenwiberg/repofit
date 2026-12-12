@@ -23,10 +23,10 @@ async function anyMatchInFiles(
 
 export default defineProbe({
   id: "build.configured",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "static",
-  evidence: ["node_package", "files", "size_stats"],
+  evidence: ["toolchain", "node_package", "files", "size_stats"],
 
   rationale: `
     A configured build is how an agent verifies its diff still
@@ -43,6 +43,8 @@ export default defineProbe({
     'Wire a build step. Node: add `"build"` to `package.json` scripts (e.g., `"build": "tsc"`, `"build": "vite build"`, `"build": "tsup"`). Go: ensure `go.mod` exists — `go build ./...` works out of the box. Rust: `cargo build` ships with Cargo.toml. Java: a `pom.xml` or `build.gradle`. .NET: a `.csproj` or `.sln`. Python libraries: declare `[build-system]` in `pyproject.toml`.',
 
   async detect(ev) {
+    if (ev.toolchain.commands.build?.source === "explicit")
+      return { kind: "predicate", value: true };
     if (ev.node_package.present) {
       const buildScript = ev.node_package.scripts.build;
       if (typeof buildScript === "string" && buildScript.trim().length > 0) {

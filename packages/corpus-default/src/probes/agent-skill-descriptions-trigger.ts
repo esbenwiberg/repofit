@@ -1,29 +1,25 @@
 import type { InventoryItem } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
-import { basename, distinctSkills } from "./_shared/agent-tree.js";
+import { distinctSkills } from "./_shared/agent-tree.js";
+import { basename } from "./_shared/repo-path.js";
 
-const DESCRIPTION_MIN = 40;
 const DESCRIPTION_MAX = 1024;
 const BODY_MAX_LINES = 500;
-const TRIGGER_CUE_RE =
-  /\buse when\b|\bwhen\s|\buse for\b|\bdon't use\b|\bdo not use\b|\bnot for\b/i;
+const PLACEHOLDER_RE = /^(?:TODO|TBD|placeholder)\b|\bwhat this skill does\b/i;
 
 export default defineProbe({
   id: "agent.skill-descriptions-trigger",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["agent_config"],
 
   rationale: `
-    A harness decides whether to load a skill from its frontmatter alone.
-    A description that says what the skill is but not when to reach for it
-    is never triggered, and a body of several hundred lines is loaded whole
-    once it is. The blueprint the field study converged on: \`name\`
-    matches the directory, the description names the trigger ("use
-    when ...", "not for ...") in 40–1024 characters, and the body stays
-    procedural under 500 lines, with reference material in \`references/\`.
+    Check portable Agent Skills metadata (directory name and 1–1024 character
+    description). Flag likely placeholders and long bodies for review.
+    Concise descriptions in any language can work. Only task evaluations
+    can measure actual routing and output quality.
   `,
 
   remediation:
@@ -44,12 +40,10 @@ export default defineProbe({
           failed.push(`name "${fm.name}" is not the directory "${dir}"`);
         const description = fm.description?.trim() ?? "";
         if (description.length === 0) failed.push("no description");
-        else if (description.length < DESCRIPTION_MIN)
-          failed.push("description under 40 characters");
-        else if (description.length > DESCRIPTION_MAX)
+        else if ([...description].length > DESCRIPTION_MAX)
           failed.push("description over 1024 characters");
-        else if (!TRIGGER_CUE_RE.test(description))
-          failed.push("description does not say when to use it");
+        else if (PLACEHOLDER_RE.test(description) || /^[a-z]+\W*$/i.test(description))
+          failed.push("description may be too vague to route tasks");
       }
       if (skill.bodyLines >= BODY_MAX_LINES) failed.push(`body is ${skill.bodyLines} lines`);
       if (failed.length > 0) {
@@ -70,6 +64,18 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "concise-and-localized",
+      evidence: agentFixture({
+        files: {
+          ".agents/skills/test/SKILL.md":
+            "---\nname: test\ndescription: 変更後にテストを実行する\n---\nrun\n",
+          ".agents/skills/check/SKILL.md":
+            "---\nname: check\ndescription: Validate JSON schemas.\n---\nrun\n",
+        },
+      }),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
     {
       name: "no-skills",
       evidence: agentFixture({ files: {} }),
@@ -101,12 +107,13 @@ export default defineProbe({
             {
               location: { path: ".agents/skills/a/SKILL.md" },
               severity: "warn",
-              message: 'name "alpha" is not the directory "a"; description under 40 characters',
+              message:
+                'name "alpha" is not the directory "a"; description may be too vague to route tasks',
             },
             {
               location: { path: ".agents/skills/b/SKILL.md" },
               severity: "warn",
-              message: "description does not say when to use it; body is 500 lines",
+              message: "description may be too vague to route tasks; body is 500 lines",
             },
             {
               location: { path: ".agents/skills/c/SKILL.md" },

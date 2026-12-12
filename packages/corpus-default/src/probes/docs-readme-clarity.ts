@@ -1,10 +1,10 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
-const PROBE_VERSION = "1.0.0";
+const PROBE_VERSION = "1.1.0";
 const MAX_INPUT_CHARS = 20_000;
 
 const RUBRIC = {
-  task: "Score the project's README on how useful it would be to a coding agent landing in this repository for the first time and trying to orient itself.",
+  task: "Assess how well the supplied excerpt helps a new contributor start. Cite concrete evidence. Command execution and material outside the excerpt are unknown.",
   criteria: [
     {
       id: "purpose-clear",
@@ -19,7 +19,7 @@ const RUBRIC = {
     {
       id: "actionable",
       description:
-        "Are commands and paths real (they match what's actually in the repo) and current (not referring to renamed scripts, removed files, or old versions)? An out-of-date README is a trap.",
+        "Is there a minimal example with prerequisites, working directory and expected outcome? Only judge clarity and internal consistency.",
     },
     {
       id: "scope",
@@ -46,7 +46,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Tighten your README. Top: one sentence saying what this project is. Then concrete sections: Install, Usage/Quickstart, Build, Test — each with copy-pasteable commands that actually work. Keep paths and commands current with the code. Aim for clarity over completeness.",
+    "State the purpose and prerequisites, then walk through a minimal example with its working directory and expected result. Verify the commands before publishing.",
 
   async detect(ev) {
     const raw = await ev.files.readText("README.md");

@@ -1,8 +1,9 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { incompleteCheck } from "./_shared/command-outcome.js";
 
 export default defineProbe({
   id: "format.clean",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [
     { id: "consistency", weight: 1 },
     { id: "feedback", weight: 0.3 },
@@ -15,12 +16,12 @@ export default defineProbe({
     rebase magnet. This invokes the format-check command for the
     primary stack (Node format:check script, Python
     \`ruff format --check .\`, Go \`gofmt -l .\`) and reports clean
-    only on exit zero. N/A on .NET where \`dotnet format\` already
+    on exit zero with no outstanding files listed by gofmt. N/A on .NET where \`dotnet format\` already
     runs as the lint command.
   `,
 
   remediation:
-    "Run your formatter and commit the result. Add a pre-commit hook or a CI gate that re-checks formatting so the tree stays clean. A dirty formatter is just noisy diffs and rebase pain.",
+    "Run the check-only command and review the reported paths. Apply formatting to the intended files, inspect the diff and rerun the check. Keep write commands separate from format:check.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.format;
@@ -28,22 +29,38 @@ export default defineProbe({
       return {
         kind: "na",
         reason:
-          "no format-check command — declare commands.format in repofit.config.json, or configure a formatter for your stack (e.g. ruff format, gofmt, an npm 'format:check' script)",
+          ev.toolchain.commandNotes?.format ??
+          "no format-check command — declare toolchain.commands.format in repofit.config.json, or configure a formatter for your stack (e.g. ruff format, gofmt, an npm 'format:check' script)",
       };
     }
-    const run = await ev.commands.run({ argv: cmd.argv, timeoutMs: 300_000 });
-    if (run.timedOut) return { kind: "na", reason: "format command timed out" };
+    const run = await ev.commands.run({
+      argv: cmd.argv,
+      killProcessGroup: true,
+      timeoutMs: 300_000,
+    });
+    const failure = incompleteCheck("format", run);
+    if (failure) return failure;
     // gofmt is gnarly: exits 0 even when files need formatting, but prints them.
     // Treat any non-empty stdout from `gofmt -l` as "dirty".
-    if (cmd.argv[0] === "gofmt" && run.exitCode === 0) {
+    if (cmd.argv[0] === "gofmt" && cmd.argv.includes("-l") && run.exitCode === 0) {
       return { kind: "predicate", value: run.stdout.trim().length === 0 };
     }
-    return { kind: "predicate", value: run.exitCode === 0 };
+    return run.exitCode === 0
+      ? { kind: "predicate", value: true }
+      : { kind: "predicate", value: false, detail: `format exited ${run.exitCode}` };
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "command-timed-out",
+      evidence: {
+        toolchain: { commands: { format: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: true }],
+      },
+      expect: { reading: { kind: "error", error: "format command timed out" }, score: null },
+    },
     {
       name: "no-format-command",
       evidence: { toolchain: { primary: null } },
@@ -51,7 +68,7 @@ export default defineProbe({
         reading: {
           kind: "na",
           reason:
-            "no format-check command — declare commands.format in repofit.config.json, or configure a formatter for your stack (e.g. ruff format, gofmt, an npm 'format:check' script)",
+            "no format-check command — declare toolchain.commands.format in repofit.config.json, or configure a formatter for your stack (e.g. ruff format, gofmt, an npm 'format:check' script)",
         },
         score: null,
       },
@@ -84,7 +101,7 @@ export default defineProbe({
         },
         commands: [{ argv: ["ruff", "format", "--check", "."], exitCode: 1, durationMs: 200 }],
       },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: { reading: { kind: "predicate", value: false, detail: "format exited 1" }, score: 0 },
     },
     {
       name: "go-gofmt-clean",

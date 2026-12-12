@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { CONFIG_FILENAME } from "../loader/config.js";
+import { CONFIG_FILENAME, isIsoDate } from "../loader/config.js";
+import { expired } from "../runner/tiered.js";
 
 export type WaiveAddOptions = {
   cwd: string;
@@ -60,7 +61,7 @@ export async function waiveAdd(
       exitCode: 2,
     };
   }
-  if (opts.expires !== undefined && !isIsoDate(opts.expires)) {
+  if (opts.expires !== undefined && (opts.expires.length !== 10 || !isIsoDate(opts.expires))) {
     return {
       stdout: `repofit: --expires must be an ISO date (YYYY-MM-DD), got '${opts.expires}'.\n`,
       exitCode: 2,
@@ -119,7 +120,9 @@ export async function waiveLs(opts: WaiveLsOptions): Promise<{ stdout: string; e
   for (const w of waivers) {
     const hash = findingHash(w.probeId, w.location);
     lines.push(`${hash}  ${w.probeId}  ${w.location}`);
-    lines.push(`            ${w.reason}${w.expires ? `  (expires ${w.expires})` : ""}`);
+    lines.push(
+      `            ${w.reason}${w.expires ? `  (${expired(w) ? "expired" : "expires"} ${w.expires})` : ""}`,
+    );
   }
   lines.push("");
   return { stdout: lines.join("\n"), exitCode: 0 };
@@ -174,8 +177,4 @@ async function readConfig(configPath: string): Promise<ConfigShape> {
 
 async function writeConfig(configPath: string, config: ConfigShape): Promise<void> {
   await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-}
-
-function isIsoDate(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
 }

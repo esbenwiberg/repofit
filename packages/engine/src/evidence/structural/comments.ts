@@ -158,13 +158,25 @@ function planRemoval(
   if (/^\/\*!|@(?:license|preserve)\b|\b(?:SPDX-License-Identifier|copyright)\b/i.test(comment)) {
     return suggest(
       "relocate-notice",
-      "Move the notice to an approved license or attribution file before removing it, if the license permits.",
+      "Keep required notices in place. Check license and attribution obligations before considering any relocation.",
     );
   }
   if (/^\/\*\*/.test(comment) && comment !== "/**/") {
+    if (
+      !/@(?:param|return|throws|type|template|example|public|deprecated|see|typedef|callback|interface|property)\b/.test(
+        comment,
+      ) &&
+      !/^\s*(?:export|declare|class|function|interface|type|(?:public |private |protected )?[\w$]+\s*\()/u.test(
+        source.slice(end, end + 200),
+      )
+    )
+      return suggest(
+        "record-rationale",
+        "Keep useful context near the code. If project policy requires moving it, link a durable design note from the relevant guide.",
+      );
     return suggest(
       "preserve-api-contract",
-      "Express types in declarations and move any public API guarantees to published reference docs or contract tests before removing the JSDoc.",
+      "Keep JSDoc that carries types, published API guarantees or tool directives. Verify generated docs and type checks before any change.",
     );
   }
   if (block.directive) {

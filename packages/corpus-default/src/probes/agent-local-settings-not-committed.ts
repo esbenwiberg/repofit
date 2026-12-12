@@ -9,15 +9,15 @@ export const LOCAL_SETTINGS_PATTERNS: readonly RegExp[] = [
 
 export const LOCAL_SETTINGS_GITIGNORE_LINES = [
   "# agent harness local settings (machine allowlists, local env)",
-  ".claude/settings.local.json",
-  ".codex/config.local.*",
-  ".cursor/settings.local.json",
-  ".gemini/settings.local.json",
+  "**/.claude/settings.local.json",
+  "**/.codex/config.local.*",
+  "**/.cursor/settings.local.json",
+  "**/.gemini/settings.local.json",
 ];
 
 export default defineProbe({
   id: "agent.local-settings-not-committed",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "safety", weight: 0.3 }],
   tier: "static",
   evidence: ["size_stats"],
@@ -34,15 +34,52 @@ export default defineProbe({
     "Add the local settings paths to `.gitignore` and remove the tracked copies with `git rm --cached <path>`. Keep shared harness settings in `settings.json`; leave `settings.local.json` to each machine.",
 
   async detect(ev) {
-    const tracked = ev.size_stats.files.filter((f) =>
-      LOCAL_SETTINGS_PATTERNS.some((re) => re.test(f.path)),
+    if (ev.size_stats.source !== "git-ls-files")
+      return { kind: "na", reason: "Git tracking information unavailable" };
+    const tracked = (ev.size_stats.trackedPaths ?? ev.size_stats.files.map((f) => f.path)).filter(
+      (path) => LOCAL_SETTINGS_PATTERNS.some((re) => re.test(path)),
     );
-    return { kind: "predicate", value: tracked.length > 0 };
+    return {
+      kind: "predicate",
+      value: tracked.length > 0,
+      ...(tracked.length
+        ? {
+            detail: tracked.sort().join(", "),
+          }
+        : {}),
+    };
   },
 
   score: { kind: "predicate", direction: "negative" },
 
   fixtures: [
+    {
+      name: "outside-size-budget",
+      evidence: {
+        size_stats: {
+          source: "git-ls-files",
+          files: [],
+          trackedPaths: ["nested/.claude/settings.local.json"],
+        },
+      },
+      expect: {
+        reading: { kind: "predicate", value: true, detail: "nested/.claude/settings.local.json" },
+        score: 0,
+      },
+    },
+    {
+      name: "filesystem-is-not-git",
+      evidence: {
+        size_stats: {
+          source: "walk",
+          files: [{ path: ".claude/settings.local.json", bytes: 1, lines: 1, depth: 1 }],
+        },
+      },
+      expect: {
+        reading: { kind: "na", reason: "Git tracking information unavailable" },
+        score: null,
+      },
+    },
     {
       name: "none-tracked",
       evidence: {
@@ -65,7 +102,10 @@ export default defineProbe({
           files: [{ path: "apps/web/.claude/settings.local.json", bytes: 10, lines: 1, depth: 3 }],
         },
       },
-      expect: { reading: { kind: "predicate", value: true }, score: 0 },
+      expect: {
+        reading: { kind: "predicate", value: true, detail: "apps/web/.claude/settings.local.json" },
+        score: 0,
+      },
     },
   ],
 });

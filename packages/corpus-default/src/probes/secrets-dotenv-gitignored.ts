@@ -2,10 +2,10 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
 export default defineProbe({
   id: "secrets.dotenv-gitignored",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "safety", weight: 1 }],
   tier: "static",
-  evidence: ["gitignore"],
+  evidence: ["gitignore", "size_stats"],
 
   rationale: `
     .env files routinely hold API keys, database passwords, and other
@@ -16,9 +16,20 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add `.env` (and ideally `.env.*` to cover `.env.local`, `.env.production`, etc.) to your `.gitignore`. Keep an `.env.example` file checked in with placeholder values so newcomers know which variables are expected.",
+    "Ignore local credentials with `.env` and `.env.*`, then add `!.env.example` for placeholder templates. Review tracked files separately. Remove local credentials from the index after review and rotate any exposed secrets.",
 
   async detect(ev) {
+    if (ev.size_stats.source === "git-ls-files") {
+      const tracked = (ev.size_stats.trackedPaths ?? ev.size_stats.files.map((f) => f.path)).find(
+        (p) => /(^|\/)\.env(?:\.(?:local|development|production|test)(?:\.local)?)?$/.test(p),
+      );
+      if (tracked)
+        return {
+          kind: "predicate",
+          value: false,
+          detail: `${tracked} is tracked. Check whether it contains local credentials.`,
+        };
+    }
     if (!ev.gitignore.present) return { kind: "na", reason: "no .gitignore" };
     return { kind: "predicate", value: ev.gitignore.ignores(".env") };
   },
@@ -26,6 +37,21 @@ export default defineProbe({
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "tracked-despite-ignore",
+      evidence: {
+        gitignore: { patterns: [".env*"] },
+        size_stats: { source: "git-ls-files", files: [{ path: "app/.env" }] },
+      },
+      expect: {
+        reading: {
+          kind: "predicate",
+          value: false,
+          detail: "app/.env is tracked. Check whether it contains local credentials.",
+        },
+        score: 0,
+      },
+    },
     {
       name: "no-gitignore",
       evidence: { gitignore: { present: false, patterns: [] } },

@@ -34,6 +34,24 @@ async function inventory(cwd: string): Promise<string[]> {
     return paths.sort();
   }
 }
+export async function snapshotBlocker(cwd: string) {
+  try {
+    const paths = await inventory(cwd);
+    if (paths.length > 10000) return "Snapshot exceeds 10000 files";
+    let bytes = 0;
+    for (const path of paths) {
+      const info = await lstat(join(cwd, path));
+      if (!info.isFile()) return `Snapshot does not support symlink/submodule: ${path}`;
+      if (info.size > 1024 * 1024) return `Snapshot file exceeds 1 MiB: ${path}`;
+      bytes += info.size;
+      if (bytes > 32 * 1024 * 1024) return "Snapshot exceeds 32 MiB";
+    }
+  } catch (e) {
+    return `Snapshot unavailable: ${String(e)}`;
+  }
+  return undefined;
+}
+
 async function contents(
   cwd: string,
   paths: string[],

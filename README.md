@@ -32,9 +32,9 @@ npx @esbenwiberg/repofit --init    # writes repofit.config.json
 npx @esbenwiberg/repofit check --accept  # accepts current scores as repofit-baseline.json
 ```
 
-Commit both files. From then on, `repofit check --ci` in CI gates against
-the baseline; `repofit check --accept` ratchets it forward after intentional
-improvements.
+Review the initial scores before accepting them. Set `gate.mode` to
+`"ratchet"` in the config to enforce the baseline and commit both files.
+`--init` starts in advisory mode. Accepting a snapshot leaves the gate mode unchanged.
 
 ### Output modes
 
@@ -53,6 +53,43 @@ repofit help                    # show common commands and examples
 repofit help check              # show options for one command
 ```
 
+### Inspect evidence and preview fixes
+
+```bash
+repofit check --plan
+repofit guidance --directory packages/engine
+repofit check --profile core --json
+repofit apply --probe agent.guidance-present
+repofit explain agent.local-settings-not-committed --run
+```
+
+`--plan` lists toolchain commands, working directory, skipped defaults and
+manifest roots without invoking project scripts. Treat scripts as trusted code.
+The guidance trace estimates client discovery from repository files. User
+settings and runtime permissions can change what actually loads.
+
+The optional `core` profile makes [19 project conventions](docs/research/repofit-audit-2026-12.md#disposition-of-all-84-probes)
+advisory. Persist it with `gate.profile`. Override a specific probe with an
+explicit positive weight in the desired dimension. The default profile keeps
+the existing weights. [Gate semantics](docs/adr/0010-compare-matched-evidence.md)
+explain why a full-score delta can differ from the ratchet verdict.
+
+`apply` previews unified diffs. Add `--write` to edit and recheck the selected
+probes. Review the manual steps even when a write succeeds. Git ignores leave
+tracked files in the index. `--with-llm` uses an online generator even during
+preview and prints its project summary inputs before generation.
+
+Latency stays unmeasured until a timing succeeds. With `--include executed`,
+`--timing-samples 3` or `5` records a median after one warm-up per available
+phase. The default is one measurement. Match the options and environment in CI.
+`--diagnostics` includes bounded command output with best-effort redaction.
+Review reports before sharing. Judge checks send excerpts to the selected
+provider. Use `--model` with `--include reasoned` to pin a supported model.
+
+`repofit analyze --no-cache` reports index coverage, policy evidence and
+verification readiness. Its JSON can contain source excerpts. See the
+[release notes](docs/release/unreleased.md) for trusted smoke checks.
+
 ### Ban comments in source code
 
 `repofit comments` is an opt-in, unscored `no-comments` rule for JavaScript,
@@ -63,6 +100,7 @@ repofit comments                                      # all supported source fil
 repofit comments --base HEAD                          # only added/edited lines since HEAD
 repofit comments --base "$(git merge-base HEAD origin/main)" src
 repofit comments --base HEAD --write src              # remove clearly redundant comments
+repofit comments --focused src                        # redundant edits and concrete policy candidates only
 repofit comments --json src                           # give an agent per-comment recommendations
 ```
 
@@ -124,14 +162,14 @@ resolves a sensible default command per phase:
 | build     | `npm run build` (script)        | `python -m build`            | `dotnet build`                       | `go build ./...`                |
 | test      | `npm run test:agent` / `test:unit` / `test:smoke` / `test:fast`, then safe `npm test` | `pytest`                     | `dotnet test`                        | `go test ./...`                 |
 | lint      | `npm run lint` (script)         | `ruff check .`               | `dotnet format --verify-no-changes`  | `golangci-lint run` / `go vet`  |
-| typecheck | `npm run typecheck` / `npx tsc` | `mypy .`                     | (built into build)                   | (built into build)              |
-| format    | `npm run format[:check]`        | `ruff format --check .`      | (same tool as lint)                  | `gofmt -l .`                    |
+| typecheck | `npm run typecheck` / local `tsc` | `mypy .`                     | (built into build)                   | (built into build)              |
+| format    | `npm run format:check`        | `ruff format --check .`      | (same tool as lint)                  | `gofmt -l .`                    |
 
-Detection is conservative — multiple Python linters configured (e.g. ruff
-and flake8) yields `n/a` rather than a wrong guess. For Node tests, repofit
-will not auto-run an `npm test` script that looks like a full browser/e2e
-suite (`playwright`, `cypress`, `e2e`, etc.); add `test:agent`, `test:unit`,
-`test:smoke`, or `test:fast`, or opt in explicitly with a command override.
+The Node examples use npm. A declared `packageManager` or an unambiguous
+root lockfile can select pnpm, Yarn or Bun. Browser suites detected in a
+test script, including `test:agent`, are skipped during auto-selection.
+Opaque wrappers can still run. Inspect `--plan` before execution. Use
+`toolchain.commands.secrets` for an explicit secret scanner on any stack.
 To override, set
 `toolchain.commands.<phase>` in `repofit.config.json`:
 

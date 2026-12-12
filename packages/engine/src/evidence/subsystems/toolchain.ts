@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { inspectTestCommand, scriptBodies, testScripts } from "../../sdk/script-inspection.js";
 import type {
   DotnetProjectEvidence,
   GatherContext,
@@ -25,8 +26,15 @@ const STACK_PRECEDENCE: ToolchainStack[] = ["node", "python", "dotnet", "go"];
 
 const PHASES: ToolchainPhase[] = ["build", "test", "lint", "typecheck", "format"];
 
-const AGENT_SAFE_TEST_SCRIPTS = ["test:agent", "test:unit", "test:smoke", "test:fast"] as const;
-const E2E_TEST_HINT = /\b(playwright|cypress|testcafe|webdriver|selenium|detox|e2e)\b/i;
+type Notes = NonNullable<ToolchainEvidence["commandNotes"]>;
+const secretsScripts = [
+  "secrets",
+  "secret:scan",
+  "secrets:scan",
+  "secrets:check",
+  "secret-scan",
+  "scan:secrets",
+];
 
 export const toolchainSubsystem = {
   async gather(ctx: GatherContext): Promise<ToolchainEvidence> {
@@ -66,10 +74,18 @@ export function resolve(ctx: GatherContext, inputs: ToolchainInputs): ToolchainE
     typecheck: null,
     format: null,
   };
+  const commandNotes: Notes = {};
   for (const phase of PHASES) {
-    commands[phase] = resolvePhase(phase, primary, inputs, ctx, tcCtx);
+    commands[phase] = resolvePhase(phase, primary, inputs, ctx, tcCtx, commandNotes);
   }
-  return { stacks, primary, commands };
+  // Secret scanning is independent of the primary build stack.
+  const secrets = tcCtx.commands?.secrets;
+  if (secrets?.length) commands.secrets = { source: "explicit", argv: secrets };
+  else {
+    const argv = nodeArgv("secrets", inputs.node, ctx.cwd, commandNotes);
+    commands.secrets = argv ? { source: "node", argv } : null;
+  }
+  return { stacks, primary, commands, commandNotes };
 }
 
 function detectStacks(inputs: ToolchainInputs): ToolchainStack[] {
@@ -115,13 +131,14 @@ function resolvePhase(
   inputs: ToolchainInputs,
   ctx: GatherContext,
   tcCtx: ToolchainContext,
+  notes: Notes,
 ): ToolchainCommand | null {
   const override = tcCtx.commands?.[phase];
   if (override && override.length > 0) {
     return { source: "explicit", argv: override };
   }
   if (!primary) return null;
-  const argv = defaultArgvFor(phase, primary, inputs, ctx);
+  const argv = defaultArgvFor(phase, primary, inputs, ctx, notes);
   return argv ? { source: primary, argv } : null;
 }
 
@@ -130,10 +147,11 @@ function defaultArgvFor(
   stack: ToolchainStack,
   inputs: ToolchainInputs,
   ctx: GatherContext,
+  notes?: Notes,
 ): string[] | null {
   switch (stack) {
     case "node":
-      return nodeArgv(phase, inputs.node, ctx.cwd);
+      return nodeArgv(phase, inputs.node, ctx.cwd, notes);
     case "python":
       return pythonArgv(phase, inputs.python);
     case "dotnet":
@@ -143,34 +161,99 @@ function defaultArgvFor(
   }
 }
 
-function nodeArgv(phase: ToolchainPhase, node: NodePackageEvidence, cwd: string): string[] | null {
-  // Node has no real ecosystem convention outside package.json scripts.
-  // We only run a script if the user has actually declared it.
+function packageManager(node: NodePackageEvidence, cwd: string): string | null {
+  const declared = node.raw?.packageManager;
+  if (typeof declared === "string" && declared.trim()) {
+    return declared.trim().match(/^(npm|pnpm|yarn|bun)(?:@|$)/)?.[1] ?? null;
+  }
+  const locks = {
+    npm: ["package-lock.json", "npm-shrinkwrap.json"],
+    pnpm: ["pnpm-lock.yaml"],
+    yarn: ["yarn.lock"],
+    bun: ["bun.lock", "bun.lockb"],
+  };
+  const owners = Object.entries(locks).filter(([, files]) =>
+    files.some((file) => existsSync(join(cwd, file))),
+  );
+  return owners.length > 1 ? null : (owners[0]?.[0] ?? "npm");
+}
+
+function nodeArgv(
+  phase: ToolchainPhase | "secrets",
+  node: NodePackageEvidence,
+  cwd: string,
+  notes: Notes = {},
+): string[] | null {
   if (!node.present) return null;
   const hasScript = (name: string) =>
     typeof node.scripts[name] === "string" && node.scripts[name].trim().length > 0;
-
-  if (phase === "build") return hasScript("build") ? ["npm", "run", "build", "--silent"] : null;
-  if (phase === "test") {
-    for (const script of AGENT_SAFE_TEST_SCRIPTS) {
-      if (hasScript(script)) return ["npm", "run", script, "--silent"];
+  const names =
+    phase === "secrets"
+      ? secretsScripts
+      : phase === "test"
+        ? testScripts
+        : phase === "format"
+          ? ["format:check"]
+          : [phase];
+  const candidates = names.filter(hasScript);
+  if (!candidates.length) {
+    if (phase === "format" && hasScript("format"))
+      notes.format =
+        "Skipped ambiguous format script. Declare a check-only format:check script or set toolchain.commands.format.";
+    if (phase === "typecheck" && existsSync(join(cwd, "tsconfig.json"))) {
+      const local = join(cwd, "node_modules", ".bin", "tsc");
+      if (existsSync(local)) return [local, "--noEmit"];
+      notes.typecheck =
+        "No local tsc installed. Install project dependencies or set toolchain.commands.typecheck.";
     }
-    if (!hasScript("test")) return null;
-    // Avoid surprising users by running a full browser/e2e suite in executed mode.
-    // They can still opt into that explicitly with toolchain.commands.test.
-    if (E2E_TEST_HINT.test(node.scripts.test ?? "")) return null;
-    return ["npm", "test", "--silent"];
-  }
-  if (phase === "lint") return hasScript("lint") ? ["npm", "run", "lint", "--silent"] : null;
-  if (phase === "format") {
-    if (hasScript("format:check")) return ["npm", "run", "format:check", "--silent"];
-    if (hasScript("format")) return ["npm", "run", "format", "--silent"];
     return null;
   }
-  if (phase === "typecheck") {
-    if (hasScript("typecheck")) return ["npm", "run", "typecheck", "--silent"];
-    if (existsSync(join(cwd, "tsconfig.json"))) return ["npx", "tsc", "--noEmit"];
+  const manager = packageManager(node, cwd);
+  if (!manager) {
+    notes[phase] =
+      "Ambiguous or unsupported package manager. Declare packageManager or set toolchain.commands." +
+      phase +
+      ".";
     return null;
+  }
+  for (const name of candidates) {
+    const argv =
+      manager === "npm"
+        ? name === "test"
+          ? ["npm", "test", "--silent"]
+          : ["npm", "run", name, "--silent"]
+        : [manager, "run", name];
+    if (phase === "test") {
+      const { suite } = inspectTestCommand({ source: "node", argv }, node.scripts);
+      if (suite === "browser" || suite === "placeholder") {
+        notes.test = [notes.test, `Skipped ${name} (${suite}).`].filter(Boolean).join(" ");
+        continue;
+      }
+      if (suite === "unknown")
+        notes.test = [
+          notes.test,
+          `Cannot infer suite from ${name}. Review the script before execution.`,
+        ]
+          .filter(Boolean)
+          .join(" ");
+    }
+    if (
+      (phase === "format" || phase === "lint") &&
+      scriptBodies(node.scripts, name).some((body) =>
+        /(?:^|\s)(?:--(?:write|fix|apply|unsafe-write)|-w)(?:\s|=|$)|\b(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?format(?:\s|$)/.test(
+          body,
+        ),
+      )
+    ) {
+      notes[phase] =
+        "Skipped " +
+        name +
+        " because it appears to write files. Set a check-only toolchain.commands." +
+        phase +
+        ".";
+      return null;
+    }
+    return argv;
   }
   return null;
 }

@@ -6,6 +6,7 @@ import type { JudgeOptions } from "../sdk/types.js";
 export async function analyze(options: {
   cwd: string;
   judge?: boolean;
+  smoke?: boolean;
   experiment?: boolean;
   rehash?: boolean;
   cache?: boolean;
@@ -14,6 +15,7 @@ export async function analyze(options: {
 }): Promise<string> {
   const report = await analyzeRepository(options.cwd, {
     rehash: options.rehash || options.cache === false,
+    smoke: options.smoke,
     experiment: options.experiment,
     ...(options.judge
       ? {

@@ -2,13 +2,13 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
 import { distinctSkills, skillName, stripFrontmatter } from "./_shared/agent-tree.js";
 
-const PROBE_VERSION = "2.0.0";
+const PROBE_VERSION = "2.1.0";
 const MAX_SKILLS = 5;
 const MAX_CHARS_PER_SKILL = 3_000;
 const MAX_INPUT_CHARS = 18_000;
 
 const RUBRIC = {
-  task: "Judge whether the repository's local skills (SKILL.md files) would make a coding agent perform a repeated workflow correctly. Deterministic probes have already checked that each skill has frontmatter, that its description carries a trigger cue, that its body is within size, and whether it has evals/ and references/ directories; do not score those. Each skill is shown with the description its frontmatter promises and the body that must deliver it. Score what only reading can tell.",
+  task: "Assess likely task routing and whether each skill teaches its promised procedure. Cite description and body excerpts. Accept all languages and concise triggers. Never infer measured success from a procedure or the existence of evaluation files.",
   criteria: [
     {
       id: "body-delivers-description",
@@ -56,7 +56,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Turn each skill into a procedure that delivers its description: name the failure it prevents, give ordered steps with exact commands, files and the signal that each step worked, and move reference material into references/. Delete skills whose only content is a pointer or a summary of the README.",
+    "Describe the intended trigger, steps, likely mistakes and how to verify the result. Test representative prompts and nearby requests that should select another skill.",
 
   async detect(ev) {
     const skills = distinctSkills(ev.agent_config.skills);
@@ -82,6 +82,9 @@ export default defineProbe({
       return { kind: "na", reason: "local agent skills declared but unreadable" };
     }
 
+    ev.coverage?.(
+      `Sampled ${sampled.length} of ${skills.length} skills, up to ${MAX_CHARS_PER_SKILL} body characters each.`,
+    );
     const result = await ev.judge.score({
       probeId: "agent.skills-quality",
       probeVersion: PROBE_VERSION,

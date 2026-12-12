@@ -217,7 +217,9 @@ function hydrateToolchain(raw: unknown): ToolchainEvidence {
       lint: obj.commands?.lint ?? null,
       typecheck: obj.commands?.typecheck ?? null,
       format: obj.commands?.format ?? null,
+      secrets: obj.commands?.secrets ?? null,
     },
+    commandNotes: obj.commandNotes,
   };
 }
 
@@ -242,6 +244,7 @@ function hydrateSizeStats(raw: unknown): SizeStatsEvidence {
   const obj = raw as Partial<SizeStatsEvidence>;
   return {
     files: obj.files ?? [],
+    trackedPaths: obj.trackedPaths,
     totalBytes: obj.totalBytes ?? 0,
     totalFiles: obj.totalFiles ?? obj.files?.length ?? 0,
     totalBytesEffective: obj.totalBytesEffective,

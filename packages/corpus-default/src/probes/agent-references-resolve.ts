@@ -8,7 +8,8 @@ import {
   resolvePathReference,
   skillNames,
 } from "./_shared/agent-references.js";
-import { dirname, trackedTree } from "./_shared/agent-tree.js";
+import { trackedTree } from "./_shared/agent-tree.js";
+import { dirname, movedHint } from "./_shared/repo-path.js";
 
 const HOOK_SCRIPT_RE =
   /(?:^|\s)(?:node|python3?|bash|sh|\.\/)\s*((?:\.?\/)?[A-Za-z0-9_@][A-Za-z0-9_.@/-]*\.[A-Za-z0-9]{1,8})/g;
@@ -26,7 +27,7 @@ function hookCommands(json: unknown, out: string[] = []): string[] {
 
 export default defineProbe({
   id: "agent.references-resolve",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [
     { id: "context", weight: 1 },
     { id: "consistency", weight: 0.7 },
@@ -87,7 +88,11 @@ export default defineProbe({
         }
         const { resolution, path } = resolvePathReference(ref.target, dir, tree);
         if (resolution === "blind")
-          blind(source.path, ref.line, `${ref.target}: ${path} is not tracked`);
+          blind(
+            source.path,
+            ref.line,
+            `${ref.target}: ${path} is not tracked${path ? movedHint(path, tree.files) : ""}`,
+          );
       }
     }
     for (const config of agent.harnessConfig) {
@@ -119,6 +124,30 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "moved-guide",
+      evidence: agentFixture({
+        files: {
+          "AGENTS.md": "[guide](docs/setup.md)",
+          "guide/setup.md": "contents",
+          "docs/other.md": "other",
+        },
+      }),
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "AGENTS.md", range: { startLine: 1 } },
+              severity: "warn",
+              message:
+                "docs/setup.md: docs/setup.md is not tracked. Possible destination: guide/setup.md",
+            },
+          ],
+        },
+        score: 70,
+      },
+    },
     {
       name: "no-instruction-files",
       evidence: agentFixture({ files: { "README.md": "hi\n" } }),

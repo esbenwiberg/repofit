@@ -1,4 +1,6 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { LEFTHOOK_CONFIGS } from "./_shared/hooks.js";
+import { yamlMapping } from "./_shared/workflows.js";
 
 const DIRECT_HOOK_PATHS = [
   ".husky/pre-commit",
@@ -8,15 +10,7 @@ const DIRECT_HOOK_PATHS = [
   ".pre-commit-config.yml",
 ];
 
-const CONFIG_HOOK_PATHS = [
-  "lefthook.yml",
-  "lefthook.yaml",
-  ".lefthook.yml",
-  ".lefthook.yaml",
-  ".lefthook/pre-commit.yml",
-  ".lefthook/pre-commit.yaml",
-  ".overcommit.yml",
-];
+const CONFIG_HOOK_PATHS = [...LEFTHOOK_CONFIGS, ".overcommit.yml"];
 
 export default defineProbe({
   id: "hooks.precommit-present",
@@ -26,28 +20,34 @@ export default defineProbe({
   evidence: ["files", "node_package"],
 
   rationale: `
-    A pre-commit hook is local feedback an agent can actually feel: if the
-    commit it just made fails the hook, the failure is immediate and
-    actionable. Without one, mistakes survive until CI (slower loop) or
-    code review (much slower).
+    A configured hook offers a local feedback path. The file alone cannot prove it was installed or runs on every machine.
   `,
 
   remediation:
-    "Wire a pre-commit hook. Easiest options: `husky` or `simple-git-hooks` (Node), `pre-commit` (Python — `.pre-commit-config.yaml`), `lefthook`, `overcommit`, or commit hooks under `.githooks/` + `git config core.hooksPath .githooks`. Run lint/format/test from it.",
+    "If the project uses local commit checks, expose a fast staged-file command through its existing hook manager and document setup. Keep slower checks in pre-push or CI.",
 
   async detect(ev) {
-    return {
-      kind: "predicate",
-      value:
-        DIRECT_HOOK_PATHS.some((p) => ev.files.has(p)) ||
-        (await hasPreCommitManagerConfig(ev.files)) ||
-        hasPackageJsonPreCommitConfig(ev.node_package.raw),
-    };
+    if (
+      DIRECT_HOOK_PATHS.some((p) => ev.files.has(p)) ||
+      hasPackageJsonPreCommitConfig(ev.node_package.raw)
+    )
+      return { kind: "predicate", value: true };
+    const configured = await hasPreCommitManagerConfig(ev.files);
+    if (configured === undefined)
+      return { kind: "na", reason: "cannot inspect hook manager configuration" };
+    if (!configured && [".husky/pre-push", ".githooks/pre-push"].some((path) => ev.files.has(path)))
+      return { kind: "na", reason: "uses pre-push checks instead" };
+    return { kind: "predicate", value: configured };
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "pre-push-alternative",
+      evidence: { files: [".husky/pre-push"] },
+      expect: { reading: { kind: "na", reason: "uses pre-push checks instead" }, score: null },
+    },
     {
       name: "husky-hook",
       evidence: { files: [".husky/pre-commit"] },
@@ -99,13 +99,14 @@ export default defineProbe({
 async function hasPreCommitManagerConfig(files: {
   has(path: string): boolean;
   readText(path: string): Promise<string | undefined>;
-}): Promise<boolean> {
+}): Promise<boolean | undefined> {
   for (const path of CONFIG_HOOK_PATHS) {
     if (!files.has(path)) continue;
     if (path.includes("/pre-commit.")) return true;
     const content = await files.readText(path);
-    if (content === undefined) return true;
-    if (/^pre-commit\s*:/m.test(content)) return true;
+    const parsed = yamlMapping(content ?? "");
+    if (!parsed) return undefined;
+    if (parsed["pre-commit"] || parsed.PreCommit) return true;
   }
   return false;
 }

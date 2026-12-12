@@ -1,32 +1,42 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
-import { distinctSkills } from "./_shared/agent-tree.js";
+import { distinctSkills, resolvedSkillPath, skillName } from "./_shared/agent-tree.js";
+import { dirname } from "./_shared/repo-path.js";
 
 const SKILL = (name: string) => `---\nname: ${name}\ndescription: Use when ${name}.\n---\nbody\n`;
 
 export default defineProbe({
   id: "agent.skill-evals-present",
-  version: "1.0.0",
+  version: "1.1.0",
   optIn: true,
   dimensions: [{ id: "feedback", weight: 0.5 }],
   tier: "static",
-  evidence: ["agent_config"],
+  evidence: ["agent_config", "size_stats"],
 
   rationale: `
-    A skill is a claim that the agent does better with it than without. An
-    \`evals/\` directory beside the skill is the only artefact that lets
-    anyone check the claim after the skill changes. The practice is young
-    (the field study found it in 4 of 55 repositories), so this probe is
-    opt-in: list its id under \`gate.include\` to score it.
+    Count skills with nonempty evaluation files, including shared suites
+    mapped by skill name. This opt-in inventory does not run cases or measure
+    trigger accuracy, task success or improvements over a control.
   `,
-
   remediation:
-    "Add an `evals/` directory to each skill with at least one case the skill must pass: the prompt, the expected behaviour and, ideally, the failure seen without the skill.",
+    "Add cases in the skill's `evals/` or `evals/skills/<name>/`. Include expected and unexpected triggers, success criteria, and comparisons with the skill disabled.",
 
   async detect(ev) {
     const skills = distinctSkills(ev.agent_config.skills);
     if (skills.length === 0) return { kind: "na", reason: "no skills" };
-    const withEvals = skills.filter((s) => s.hasEvals).length;
+    const cases = ev.size_stats.files.filter(
+      (f) => f.bytes > 0 && !/(?:^|\/)(?:README(?:\.md)?|\.[^/]+)$/i.test(f.path),
+    );
+    const withEvals = skills.filter((s) => {
+      const name = skillName(s);
+      const prefixes = [`${dirname(resolvedSkillPath(s))}/evals/`];
+      if (skills.filter((item) => skillName(item) === name).length === 1)
+        prefixes.push(`evals/skills/${name}/`, `evals/${name}/`);
+      return cases.some((f) => prefixes.some((p) => f.path.startsWith(p)));
+    }).length;
+    ev.coverage?.(
+      `Found evaluation files for ${withEvals} of ${skills.length} distinct skills. No cases executed.`,
+    );
     return { kind: "magnitude", value: Math.round((100 * withEvals) / skills.length), unit: "%" };
   },
 
@@ -42,6 +52,19 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "shared-and-empty-suites",
+      evidence: agentFixture({
+        files: {
+          ".agents/skills/a/SKILL.md": SKILL("a"),
+          ".agents/skills/b/SKILL.md": SKILL("b"),
+          "evals/skills/b/case.json": "{}",
+          "evals/skills/a/README.md": "Add cases.",
+          ".agents/skills/a/evals/.gitkeep": "",
+        },
+      }),
+      expect: { reading: { kind: "magnitude", value: 50, unit: "%" }, score: 100 },
+    },
     {
       name: "no-skills",
       evidence: agentFixture({ files: {} }),

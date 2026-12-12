@@ -1,26 +1,17 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { sampleSize } from "./_shared/sampling.js";
+import { weakEvidence } from "./_shared/verification-fixture.js";
 
-const PROBE_VERSION = "1.0.0";
+const PROBE_VERSION = "1.1.0";
 const MAX_SPECS = 5;
 const MAX_TEST_FILES = 40;
 const MAX_CHARS_PER_SPEC = 2_500;
 const MAX_INPUT_CHARS = 18_000;
 
-const SPEC_DIRS = [
-  "specs",
-  "spec",
-  ".specify",
-  "docs/specs",
-  "docs/features",
-  "features",
-  ".features",
-  "rfcs",
-  "docs/rfcs",
-];
+import { discoverSpecs } from "./_shared/spec-discovery.js";
 
-const SPEC_FILE = /\.(?:md|markdown)$/i;
-const TEST_FILE = /(?:\.test\.|\.spec\.|__tests__|^tests?\/|^e2e\/)/i;
-const TEST_SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|cs|go|rs|java|kt)$/i;
+import { discoverTests, excerpt } from "./_shared/test-discovery.js";
+
 const TEST_NAME_LINE = /\b(?:test|it|describe|scenario|context)\s*\(\s*["'`]([^"'`]{4,120})["'`]/i;
 const PY_TEST_NAME = /^\s*def\s+(test_[a-zA-Z0-9_]+)/;
 const GO_TEST_NAME = /^\s*func\s+(Test[A-Za-z0-9_]+)\s*\(/;
@@ -55,17 +46,16 @@ function extractInterestingTestLines(text: string): string[] {
   const out: string[] = [];
   for (const line of text.split(/\n/)) {
     const trimmed = line.trim();
-    if (TEST_NAME_LINE.test(trimmed) || PY_TEST_NAME.test(trimmed) || GO_TEST_NAME.test(trimmed)) {
-      out.push(trimmed);
+    if (
+      TEST_NAME_LINE.test(trimmed) ||
+      PY_TEST_NAME.test(trimmed) ||
+      GO_TEST_NAME.test(trimmed) ||
+      /\b(?:void|Task|fun|fn)\s+\w+\s*\(|\b(?:expect|assert\w*|Assert\.\w+)\b/.test(trimmed)
+    ) {
+      out.push(trimmed.slice(0, 150));
     }
   }
   return out;
-}
-
-function specExcerpt(text: string): string {
-  if (text.length <= MAX_CHARS_PER_SPEC) return text;
-  const half = Math.floor((MAX_CHARS_PER_SPEC - 80) / 2);
-  return `${text.slice(0, half)}\n\n[...middle omitted...]\n\n${text.slice(-half)}`;
 }
 
 export default defineProbe({
@@ -86,23 +76,15 @@ export default defineProbe({
   `,
 
   remediation:
-    "For every acceptance criterion or Given/When/Then scenario, add or name a matching test. Keep the wording close enough that reviewers and agents can trace spec facts to executable checks, including negative and edge cases.",
+    "Map a concrete criterion to a test that asserts the observable outcome, including a failure path. Link the issue or contract if the names differ. Check the full files before adding tests based on a sample.",
 
   async detect(ev) {
-    const specPaths = ev.size_stats.files
-      .map((f) => f.path)
-      .filter((p) => SPEC_FILE.test(p) && SPEC_DIRS.some((dir) => p.startsWith(`${dir}/`)))
-      .sort();
-
+    const specPaths = await discoverSpecs(ev);
     if (specPaths.length === 0) {
       return { kind: "na", reason: "no feature specs found" };
     }
 
-    const testPaths = ev.size_stats.files
-      .map((f) => f.path)
-      .filter((p) => TEST_SOURCE_FILE.test(p) && TEST_FILE.test(p))
-      .sort();
-
+    const testPaths = discoverTests(ev.size_stats.files);
     if (testPaths.length === 0) {
       return { kind: "na", reason: "no test files detected" };
     }
@@ -113,24 +95,41 @@ export default defineProbe({
       if (specs.length >= MAX_SPECS) break;
       const text = await ev.files.readText(p);
       if (!text) continue;
-      const slice = specExcerpt(text);
+      const slice = excerpt(text, MAX_CHARS_PER_SPEC);
       specs.push({ path: p, text: slice });
       chars += slice.length;
       if (chars >= MAX_INPUT_CHARS) break;
     }
 
     const tests: string[] = [];
+    const perTest = Math.floor(
+      (MAX_INPUT_CHARS - 14000) / Math.min(testPaths.length, MAX_TEST_FILES),
+    );
     for (const p of testPaths.slice(0, MAX_TEST_FILES)) {
       const text = await ev.files.readText(p);
-      const names = text ? extractInterestingTestLines(text) : [];
-      tests.push(`${p}${names.length ? `\n${names.map((n) => `  ${n}`).join("\n")}` : ""}`);
+      if (!text) continue;
+      const names = extractInterestingTestLines(text);
+      tests.push(
+        `${p}${
+          names.length
+            ? `\n${names
+                .slice(0, 4)
+                .map((n) => `  ${n}`)
+                .join("\n")}`
+            : ""
+        }`.slice(0, perTest),
+      );
     }
 
     if (specs.length === 0) {
       return { kind: "na", reason: "spec files declared but unreadable" };
     }
 
+    if (!tests.length) return { kind: "na", reason: "test files declared but unreadable" };
+    const coverage = `Sampled ${sampleSize(specs.length, specPaths.length, "spec")} and ${sampleSize(tests.length, testPaths.length, "test file")}`;
     const input = [
+      coverage,
+      "Judge only visible excerpts. Accept matching behavior, even when names differ.",
       "# Specs",
       specs.map((s) => `## ${s.path}\n${s.text}`).join("\n\n---\n\n"),
       "",
@@ -151,7 +150,7 @@ export default defineProbe({
       kind: "judge",
       score: result.score,
       perCriterion: result.perCriterion,
-      rationale: result.rationale,
+      rationale: `${coverage}. ${result.rationale}`,
       model: result.model,
     };
   },
@@ -159,6 +158,14 @@ export default defineProbe({
   score: { kind: "judge" },
 
   fixtures: [
+    weakEvidence(
+      {
+        "specs/login.md": "Reject expired tokens.",
+        "tests/auth.ts": 'it("accepts valid tokens",()=>expect(login(valid)).toBe(true));',
+      },
+      "Sampled 1 of 1 spec and 1 of 1 test file",
+      "No visible expired-token case.",
+    ),
     {
       name: "no-specs",
       evidence: {
@@ -211,7 +218,8 @@ export default defineProbe({
             "behavior-not-implementation": 80,
             "coverage-of-negative-cases": 80,
           },
-          rationale: "Concrete criteria are named in matching behavior tests.",
+          rationale:
+            "Sampled 1 of 1 spec and 1 of 1 test file. Concrete criteria are named in matching behavior tests.",
           model: "fixture",
         },
         score: 80,

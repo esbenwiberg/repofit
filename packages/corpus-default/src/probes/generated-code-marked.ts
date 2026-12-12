@@ -21,9 +21,10 @@ export default defineProbe({
   `,
 
   remediation:
-    "Mark generated files in `.gitattributes` with `linguist-generated=true`, keep generated code under a clear directory, and document the source command that regenerates it. Agents should patch the source schema/template, not the artifact.",
+    "Identify the source schema, generator and exact regeneration command. Mark outputs in .gitattributes. Regenerate in a disposable checkout and inspect the diff before committing.",
 
   async detect(ev) {
+    if (ev.size_stats.source === "none") return { kind: "na", reason: "no tracked file inventory" };
     const candidates = sourceCandidates(ev.size_stats).filter((f) => !f.generated);
 
     const items: InventoryItem[] = [];
@@ -47,6 +48,11 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "no-inventory",
+      evidence: { size_stats: { source: "none", files: [] } },
+      expect: { reading: { kind: "na", reason: "no tracked file inventory" }, score: null },
+    },
     {
       name: "no-generated-looking-files",
       evidence: {

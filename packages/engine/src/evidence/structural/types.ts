@@ -1,4 +1,9 @@
-import type { CommandExecution, InventoryItem, JudgeEvidence, Location } from "../../sdk/types.js";
+import type {
+  CommandExecution,
+  InventoryItem,
+  JudgeEvidence,
+  Location,
+} from "../../sdk/observations.js";
 
 export const INDEX_VERSION = "lexical-ts-csharp-v1";
 export const GROUP_VERSION = "generic-structural-v1";
@@ -90,6 +95,7 @@ export type ExperimentResult = {
 export type AnalysisReport = {
   version: 1;
   advisory: true;
+  coverage?: StructuralIndex["coverage"] & { omittedGroups: number; snapshotBlocker?: string };
   versions: { index: string; grouping: string; rules: string; prompt: string };
   index: StructuralIndex;
   policy: {
@@ -114,4 +120,9 @@ export type AnalysisReport = {
   };
 };
 export type AnalysisEvidence = { inspect(): Promise<AnalysisReport> };
-export type AnalysisOptions = { rehash?: boolean; judge?: JudgeEvidence; experiment?: boolean };
+export type AnalysisOptions = {
+  smoke?: boolean;
+  rehash?: boolean;
+  judge?: JudgeEvidence;
+  experiment?: boolean;
+};

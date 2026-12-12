@@ -30,12 +30,13 @@ export type Waiver = {
 
 export type GateConfig = {
   mode: GateMode;
+  profile?: "default" | "core";
   absoluteThreshold?: number;
   /** Opt-in tiers (`executed`, `reasoned`) and opt-in probe ids to run beyond the defaults. */
   include?: string[];
 };
 
-export type CommandsOverride = Partial<Record<ToolchainPhase, string[]>>;
+export type CommandsOverride = Partial<Record<ToolchainPhase | "secrets", string[]>>;
 
 export type ToolchainConfig = {
   /** Force the primary stack instead of relying on detection. */
@@ -129,6 +130,11 @@ function validateGate(raw: unknown, path: string): GateConfig {
     );
   }
   const gate: GateConfig = { mode: raw.mode as GateMode };
+  if (raw.profile !== undefined) {
+    if (raw.profile !== "default" && raw.profile !== "core")
+      throw configError(`${path}/profile`, "expected default or core");
+    gate.profile = raw.profile;
+  }
   if (raw.absoluteThreshold !== undefined) {
     if (typeof raw.absoluteThreshold !== "number") {
       throw configError(`${path}/absoluteThreshold`, "must be a number");
@@ -190,12 +196,13 @@ function validateCorpus(raw: unknown, path: string): CorpusPin[] {
 }
 
 const VALID_TOOLCHAIN_STACKS: readonly ToolchainStack[] = ["node", "python", "dotnet", "go"];
-const VALID_TOOLCHAIN_PHASES: readonly ToolchainPhase[] = [
+const VALID_TOOLCHAIN_PHASES: readonly (keyof CommandsOverride)[] = [
   "build",
   "test",
   "lint",
   "typecheck",
   "format",
+  "secrets",
 ];
 
 function validateToolchain(raw: unknown, path: string): ToolchainConfig {
@@ -217,7 +224,7 @@ function validateToolchain(raw: unknown, path: string): ToolchainConfig {
     if (!isObject(raw.commands)) throw configError(`${path}/commands`, "must be an object");
     const commands: CommandsOverride = {};
     for (const [phase, value] of Object.entries(raw.commands)) {
-      if (!VALID_TOOLCHAIN_PHASES.includes(phase as ToolchainPhase)) {
+      if (!VALID_TOOLCHAIN_PHASES.includes(phase as keyof CommandsOverride)) {
         throw configError(
           `${path}/commands/${phase}`,
           `unknown phase; expected one of ${VALID_TOOLCHAIN_PHASES.join(", ")}`,
@@ -233,7 +240,7 @@ function validateToolchain(raw: unknown, path: string): ToolchainConfig {
         }
         argv.push(arg);
       }
-      commands[phase as ToolchainPhase] = argv;
+      commands[phase as keyof CommandsOverride] = argv;
     }
     out.commands = commands;
   }
@@ -363,7 +370,14 @@ function validateReporters(raw: unknown, path: string): ReportersConfig {
   return out;
 }
 
-function isIsoDate(value: string): boolean {
+export function isIsoDate(value: string): boolean {
+  const d = new Date(value.slice(0, 10));
+  if (
+    !Number.isFinite(d.valueOf()) ||
+    d.toISOString().slice(0, 10) !== value.slice(0, 10) ||
+    !Number.isFinite(Date.parse(value))
+  )
+    return false;
   return /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?$/.test(value);
 }
 

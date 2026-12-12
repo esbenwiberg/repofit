@@ -2,8 +2,10 @@ import type { DimensionResult } from "../aggregator/index.js";
 import { VERSION } from "../index.js";
 import type { EffectiveDimension } from "../loader/effective-dimensions.js";
 import type { ProbeResult } from "../runner/tiered.js";
+import { distributionStat, sumSeverityWeights } from "../scorer/index.js";
 import type { Band, Probe, Reading, ScoreConfig } from "../sdk/types.js";
 import type { ReportInput } from "./json.js";
+import { needsFix, passes } from "./status.js";
 
 export function renderHtml(input: ReportInput): string {
   const ranAt = input.ranAt ?? new Date().toISOString();
@@ -39,15 +41,19 @@ export function renderHtml(input: ReportInput): string {
   </div>
 </header>
 
+
 <section class="hero">
   ${heroBlock(fitness, baselineFitness, input.verdict.mode, input.verdict.pass)}
   ${dimensionBars(input.aggregated.dimensions)}
 </section>
 
+${input.verdict.reasons.length ? `<section class="reasons"><strong>Gate failures</strong><span>${input.verdict.reasons.map(esc).join(" · ")}</span></section>` : ""}
+${input.notices?.length ? `<details class="notes"><summary>Evidence and baseline · ${input.notices.length} notices</summary><ul>${input.notices.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
 ${opportunities.length > 0 ? opportunitiesSection(opportunities) : ""}
 
 <main>
 ${dimensionSections(input.aggregated.dimensions, input.results, input.baseline?.probes ?? {})}
+${input.workspaces && input.workspaces.length > 1 ? `<details><summary>Workspace inventory · ${input.workspaces.length} roots</summary><p>Tracked source files and active inventory findings by nearest manifest. Command results belong to the invoked directory.</p>${input.workspaces.map((w) => `<p><code>${esc(w.directory)}</code> · ${w.files} files · ${w.findings} findings ${esc(w.probes.join(", "))}</p>`).join("")}</details>` : ""}
 ${executionSection(input)}
 </main>
 
@@ -179,7 +185,7 @@ function dimensionBars(dims: DimensionResult[]): string {
       const score = d.score === null ? null : Math.round(d.score);
       const width = score ?? 0;
       const label = d.gating ? `${esc(d.name)} <span class="tag">gating</span>` : esc(d.name);
-      const scoreText = score === null ? "—" : String(score);
+      const scoreText = d.unmeasured ? "unmeasured" : score === null ? "—" : String(score);
       return `<div class="dim-row">
   <a class="dim-name" href="#dim-${esc(d.id)}">${label}</a>
   <div class="dim-bar"><div class="dim-fill ${barClass(score)}" style="width:${width}%"></div></div>
@@ -223,7 +229,11 @@ function dimensionSections(
   return dims
     .map((d) => {
       const probes = (byDim.get(d.id) ?? []).slice().sort((a, b) => probeRank(a) - probeRank(b));
-      const score = d.score === null ? "—" : Math.round(d.score).toString();
+      const score = d.unmeasured
+        ? "unmeasured"
+        : d.score === null
+          ? "—"
+          : Math.round(d.score).toString();
       const gatingTag = d.gating ? ` <span class="tag">gating</span>` : "";
       const probeHtml = probes
         .map((r) => probeSection(r, baselineProbes[r.probe.id] ?? null))
@@ -255,15 +265,29 @@ function probeSection(r: ProbeResult, baseline: number | null): string {
   <summary>
     <span class="p-verdict">${verdict}</span>
     <code class="p-id">${esc(r.probe.id)}</code>
+    ${r.advisory ? '<span class="tag">advisory</span>' : ""}
     ${baselineNote}
   </summary>
   <div class="p-body">
     <div class="p-rationale">${rationaleHtml(r.probe.rationale)}</div>
     <div class="p-reading"><strong>Your reading:</strong> ${readingDetail(r.reading)}</div>
+    ${
+      r.reading.kind === "inventory" && r.reading.items.length
+        ? `<ul>${r.reading.items
+            .slice(0, 20)
+            .map(
+              (i) =>
+                `<li><code>${esc(i.location.path)}${i.location.range ? `:${i.location.range.startLine}` : ""}</code> · ${esc(i.severity)} · ${esc(i.message)}</li>`,
+            )
+            .join("")}</ul>`
+        : ""
+    }
+    ${(r.waived ?? []).map((l) => `<p>Waived <code>${esc(l.path)}${l.range ? `:${l.range.startLine}` : ""}</code></p>`).join("")}
+    ${(r.coverage ?? []).map((n) => `<p>${esc(n)}</p>`).join("")}
     ${scoringLadder(r.probe.score, r.reading, r.score)}
     ${remediationBlock(r)}
     ${fixturesBlock(r.probe)}
-    <div class="p-debug"><code>repofit check --probe ${esc(r.probe.id)}</code> · <code>repofit explain ${esc(r.probe.id)}</code></div>
+    <div class="p-debug"><code>repofit check --probe ${esc(r.probe.id)}${["reasoned", "executed"].includes(r.probe.tier) ? ` --include ${r.probe.tier}` : ""}</code> · <code>repofit explain ${esc(r.probe.id)}</code></div>
   </div>
 </details>`;
 }
@@ -273,7 +297,7 @@ function probeRank(r: ProbeResult): number {
     case "error":
       return 0;
     case "predicate":
-      return r.reading.value ? 50 : 10;
+      return passes(r) ? 50 : 10;
     case "na":
       return 80;
     default:
@@ -286,7 +310,7 @@ function readingVerdict(r: ProbeResult): string {
   switch (r.reading.kind) {
     case "predicate":
       // The score already applies the probe's direction; the raw value does not.
-      return r.score === null ? (r.reading.value ? "PASS" : "FAIL") : r.score > 0 ? "PASS" : "FAIL";
+      return passes(r) ? "PASS" : "FAIL";
     case "na":
       return "N/A";
     case "error":
@@ -299,7 +323,7 @@ function readingVerdict(r: ProbeResult): string {
 function verdictClassOf(r: ProbeResult): string {
   switch (r.reading.kind) {
     case "predicate":
-      return r.reading.value ? "v-pass" : "v-fail";
+      return passes(r) ? "v-pass" : "v-fail";
     case "na":
       return "v-na";
     case "error":
@@ -315,7 +339,7 @@ function verdictClassOf(r: ProbeResult): string {
 function readingDetail(reading: Reading): string {
   switch (reading.kind) {
     case "predicate":
-      return reading.value ? "predicate <strong>true</strong>" : "predicate <strong>false</strong>";
+      return `predicate <strong>${reading.value}</strong>${reading.detail ? ` · ${esc(reading.detail)}` : ""}`;
     case "count":
       return `count = <strong>${reading.value}</strong>`;
     case "magnitude":
@@ -347,13 +371,16 @@ function scoringLadder(score: ScoreConfig, reading: Reading, currentScore: numbe
     const trueHit = reading.kind === "predicate" && reading.value;
     const falseHit = reading.kind === "predicate" && !reading.value;
     return `<div class="ladder">${heading}
-  <div class="rung ${trueHit ? "here" : ""}">true → <strong>100</strong>${trueHit ? hereMarker() : ""}</div>
-  <div class="rung ${falseHit ? "here" : ""}">false → <strong>0</strong>${falseHit ? hereMarker() : ""}</div>
+  <div class="rung ${trueHit ? "here" : ""}">true → <strong>${score.direction === "positive" ? 100 : 0}</strong>${trueHit ? hereMarker() : ""}</div>
+  <div class="rung ${falseHit ? "here" : ""}">false → <strong>${score.direction === "positive" ? 0 : 100}</strong>${falseHit ? hereMarker() : ""}</div>
 </div>`;
   }
 
   if (score.kind === "inventory") {
-    const value = reading.kind === "inventory" ? reading.items.length : null;
+    const value =
+      reading.kind === "inventory"
+        ? sumSeverityWeights(reading.items, score.severityWeights)
+        : null;
     return `<div class="ladder">${heading}
   ${bandsHtml(score.bands, value, currentScore)}
 </div>`;
@@ -361,7 +388,7 @@ function scoringLadder(score: ScoreConfig, reading: Reading, currentScore: numbe
 
   if (score.kind === "distribution") {
     const samples = reading.kind === "distribution" ? reading.samples : null;
-    const stat = samples === null ? null : computeStat(samples, score.stat);
+    const stat = !samples?.length ? null : distributionStat(samples, score.stat);
     return `<div class="ladder">${heading}
   <div class="ladder-sub">stat: ${esc(score.stat)}${stat === null ? "" : ` = <strong>${stat.toFixed(1)}</strong>`}</div>
   ${bandsHtml(score.bands, stat, currentScore)}
@@ -409,28 +436,8 @@ function hereMarker(): string {
   return ` <span class="here-mark">◀ you are here</span>`;
 }
 
-function computeStat(samples: number[], stat: "mean" | "median" | "p95" | "p99" | "max"): number {
-  if (samples.length === 0) return 0;
-  const sorted = [...samples].sort((a, b) => a - b);
-  switch (stat) {
-    case "mean":
-      return sorted.reduce((s, n) => s + n, 0) / sorted.length;
-    case "median":
-      return sorted[Math.floor(sorted.length / 2)] ?? 0;
-    case "p95":
-      return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
-    case "p99":
-      return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))] ?? 0;
-    case "max":
-      return sorted[sorted.length - 1] ?? 0;
-  }
-}
-
 function remediationBlock(r: ProbeResult): string {
-  if (!r.probe.remediation) return "";
-  if (r.reading.kind === "na" || r.reading.kind === "error") return "";
-  if (r.reading.kind === "predicate" && r.reading.value) return "";
-  if (r.score !== null && r.score >= 100) return "";
+  if (!r.probe.remediation || !needsFix(r)) return "";
   return `<div class="p-remediation"><strong>How to fix:</strong> ${esc(r.probe.remediation)}</div>`;
 }
 
@@ -715,6 +722,10 @@ a:hover { text-decoration: underline; }
   :root:not([data-theme="light"]) .theme-toggle .icon-moon { display: none; }
 }
 
+.reasons, .notes { padding: 14px 32px; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap:anywhere; }
+.reasons { display:flex; gap: 18px; color:var(--bad-fg); background:var(--bad-bg); flex-wrap:wrap; }
+.notes summary {cursor:pointer; font-weight:500; color:var(--ink-soft);}
+.notes li {margin: 6px 0;}
 .hero {
   display: grid;
   grid-template-columns: 240px 1fr;
@@ -758,7 +769,7 @@ a:hover { text-decoration: underline; }
 .dim-bars { display: flex; flex-direction: column; gap: 8px; align-self: center; }
 .dim-row {
   display: grid;
-  grid-template-columns: 140px 1fr 32px;
+  grid-template-columns: 140px 1fr 86px;
   gap: 12px;
   align-items: center;
   font-size: 13px;

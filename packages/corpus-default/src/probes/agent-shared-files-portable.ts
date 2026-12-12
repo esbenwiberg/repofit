@@ -1,7 +1,7 @@
 import type { InventoryItem } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
-import { basename } from "./_shared/agent-tree.js";
+import { basename } from "./_shared/repo-path.js";
 
 const SHARED_SKILLS_ROOT = ".agents/skills";
 const TOKENS = ["${{", "<read_file>", "<execute_command>", "<attempt_completion>", "<corridor>"];
@@ -13,7 +13,7 @@ function isShared(path: string, root: string | null): boolean {
 
 export default defineProbe({
   id: "agent.shared-files-portable",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "consistency", weight: 0.7 }],
   tier: "static",
   evidence: ["agent_config", "files"],
@@ -40,8 +40,17 @@ export default defineProbe({
     for (const file of shared) {
       const text = await ev.files.readText(file.path);
       if (text === undefined) continue;
+      let fence = "";
       for (const [i, line] of text.split("\n").entries()) {
-        const token = TOKENS.find((t) => line.includes(t));
+        const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+        if (marker) {
+          if (!fence) fence = marker;
+          else if (marker.startsWith(fence)) fence = "";
+          continue;
+        }
+        if (fence || /^\s*>/.test(line)) continue;
+        const prose = line.replace(/`+[^`]*`+/g, "");
+        const token = TOKENS.find((t) => prose.includes(t));
         if (!token) continue;
         items.push({
           location: { path: file.path, range: { startLine: i + 1 } },
@@ -61,6 +70,13 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "quoted-examples",
+      evidence: agentFixture({
+        files: { "AGENTS.md": "~~~\n<read_file>\n~~~\n> <execute_command>\nHere is `<corridor>`." },
+      }),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
     {
       name: "no-shared-files",
       evidence: agentFixture({ files: { "CLAUDE.md": "<corridor>fine here</corridor>\n" } }),

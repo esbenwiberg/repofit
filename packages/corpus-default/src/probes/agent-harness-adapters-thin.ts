@@ -2,19 +2,18 @@ import type { InventoryItem } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
 import {
-  dirname,
   HARNESS_SIBLINGS,
   includeLines,
   isPointer,
-  joinPath,
   linkDestination,
 } from "./_shared/agent-tree.js";
+import { dirname, joinPath } from "./_shared/repo-path.js";
 
 const CANONICAL = "AGENTS.md";
 
 export default defineProbe({
   id: "agent.harness-adapters-thin",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [
     { id: "consistency", weight: 1 },
     { id: "context", weight: 0.5 },
@@ -23,18 +22,12 @@ export default defineProbe({
   evidence: ["agent_config", "files"],
 
   rationale: `
-    AGENTS.md is the shared instruction file; CLAUDE.md, GEMINI.md,
-    .cursorrules and copilot-instructions.md are the harness-specific doors
-    into it. When a door carries its own text the repository has two
-    sources of truth, and the field study shows they drift within months:
-    one file names a command the other has renamed, one keeps a rule the
-    other dropped. A thin adapter is a symlink to AGENTS.md or a file whose
-    only content is an include of it. Anything else is a copy that will
-    drift, a parallel that already has, or a dangling link.
+    Check for copies and unresolved pointers alongside AGENTS.md.
+    Distinct client-specific instructions may be intentional. Only
+    contradictory requirements in equivalent scopes establish drift.
   `,
-
   remediation:
-    "Make each harness file a symlink to `AGENTS.md` (`ln -s AGENTS.md CLAUDE.md`), or a one-line pointer containing only `@AGENTS.md`. Move any harness-specific content into the harness's own settings or rules directory.",
+    "Repair missing targets and compare overlapping instructions in the same scope. Keep useful native rules. Confirm that the target client supports a link or import before replacing content.",
 
   async detect(ev) {
     const files = ev.agent_config.instructionFiles;
@@ -67,6 +60,11 @@ export default defineProbe({
         }
         const text = await ev.files.readText(path);
         if (text === undefined) continue;
+        if (
+          ["CLAUDE.md", "GEMINI.md"].includes(name) &&
+          includeLines(text).some((inc) => joinPath(dirname(path), inc) === canonical.path)
+        )
+          continue;
         if (isPointer(text)) {
           const targets = includeLines(text).map((inc) => joinPath(dirname(path), inc));
           if (targets.includes(canonical.path)) continue;
@@ -79,11 +77,11 @@ export default defineProbe({
         }
         items.push({
           location: { path },
-          severity: "warn",
+          severity: sibling.sha256 === canonical.sha256 ? "warn" : "info",
           message:
             sibling.sha256 === canonical.sha256
               ? `byte-identical copy of ${canonical.path}; link or include it instead`
-              : `drifted parallel of ${canonical.path}: its own content, two sources of truth`,
+              : `compare shared requirements with ${canonical.path} if scopes overlap`,
         });
       }
     }
@@ -99,6 +97,16 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "import-and-native-rules",
+      evidence: agentFixture({
+        files: {
+          "AGENTS.md": "Run npm test.",
+          "CLAUDE.md": "@AGENTS.md\nUse the Claude review skill.",
+        },
+      }),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
     {
       name: "no-agents-md",
       evidence: agentFixture({ files: { "CLAUDE.md": "# only claude\n" } }),
@@ -158,8 +166,8 @@ export default defineProbe({
             },
             {
               location: { path: "GEMINI.md" },
-              severity: "warn",
-              message: "drifted parallel of AGENTS.md: its own content, two sources of truth",
+              severity: "info",
+              message: "compare shared requirements with AGENTS.md if scopes overlap",
             },
           ],
         },

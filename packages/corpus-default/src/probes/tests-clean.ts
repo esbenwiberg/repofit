@@ -1,8 +1,9 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { incompleteCheck } from "./_shared/command-outcome.js";
 
 export default defineProbe({
   id: "tests.clean",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "executed",
   evidence: ["toolchain", "commands"],
@@ -17,7 +18,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Run the test command for your stack and fix every failing test. If a test is flaky, mark it explicitly (`test.skip`/`it.skip` with a TODO and link) rather than ignoring CI red — an agent reading the repo can't tell the difference between a flake and a real regression. Add a pre-commit or CI gate so the tree stays green.",
+    "Reproduce the failing case with the same seed, environment and command. Compare setup and assertion failures across attempts, then verify the fix in isolation and in the full suite. Any temporary quarantine needs an owner, expiry and monitored run.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.test;
@@ -25,17 +26,33 @@ export default defineProbe({
       return {
         kind: "na",
         reason:
-          "no test command — declare commands.test in repofit.config.json, or configure a test runner for your stack (e.g. pytest, an npm 'test' script)",
+          ev.toolchain.commandNotes?.test ??
+          "no test command — declare toolchain.commands.test in repofit.config.json, or configure a test runner for your stack (e.g. pytest, an npm 'test' script)",
       };
     }
-    const run = await ev.commands.run({ argv: cmd.argv, timeoutMs: 600_000 });
-    if (run.timedOut) return { kind: "na", reason: "test command timed out" };
-    return { kind: "predicate", value: run.exitCode === 0 };
+    const run = await ev.commands.run({
+      argv: cmd.argv,
+      killProcessGroup: true,
+      timeoutMs: 600_000,
+    });
+    const failure = incompleteCheck("test", run);
+    if (failure) return failure;
+    return run.exitCode === 0
+      ? { kind: "predicate", value: true }
+      : { kind: "predicate", value: false, detail: `test exited ${run.exitCode}` };
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "command-timed-out",
+      evidence: {
+        toolchain: { commands: { test: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: true }],
+      },
+      expect: { reading: { kind: "error", error: "test command timed out" }, score: null },
+    },
     {
       name: "no-test-command",
       evidence: { toolchain: { primary: null } },
@@ -43,7 +60,7 @@ export default defineProbe({
         reading: {
           kind: "na",
           reason:
-            "no test command — declare commands.test in repofit.config.json, or configure a test runner for your stack (e.g. pytest, an npm 'test' script)",
+            "no test command — declare toolchain.commands.test in repofit.config.json, or configure a test runner for your stack (e.g. pytest, an npm 'test' script)",
         },
         score: null,
       },
@@ -70,7 +87,7 @@ export default defineProbe({
         },
         commands: [{ argv: ["pytest"], exitCode: 1, durationMs: 3000 }],
       },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: { reading: { kind: "predicate", value: false, detail: "test exited 1" }, score: 0 },
     },
   ],
 });

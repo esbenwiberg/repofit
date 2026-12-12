@@ -1,5 +1,6 @@
 import type { SkillFile } from "@esbenwiberg/repofit/sdk";
-import { basename, joinPath, skillName, type TrackedTree } from "./agent-tree.js";
+import { skillName, type TrackedTree } from "./agent-tree.js";
+import { basename, joinPath } from "./repo-path.js";
 
 export type Reference = {
   kind: "link" | "path" | "skill" | "include";

@@ -1,39 +1,36 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
-const BUCKETS: { name: string; samples: string[] }[] = [
-  { name: "env files", samples: [".env", ".env.local"] },
-  { name: "build artifacts", samples: ["dist/x.js", "build/x.js", "out/x.js"] },
-  { name: "node modules", samples: ["node_modules/foo/index.js"] },
-  { name: "OS junk", samples: [".DS_Store", "Thumbs.db"] },
-  { name: "editor state", samples: [".idea/x", ".vscode/settings.json"] },
-];
+import { missingCategories } from "./_shared/gitignore.js";
 
 const PRESENT_THRESHOLD = 4;
 
 export default defineProbe({
   id: "gitignore.comprehensive",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "consistency", weight: 1 }],
   tier: "derived",
-  evidence: ["gitignore"],
+  evidence: ["gitignore", "size_stats", "node_package"],
 
   rationale: `
-    A gitignore that covers the obvious bucket-patterns (env files, build
-    artifacts, node_modules, OS junk, editor state) prevents an agent from
-    accidentally committing the wrong file. Coverage is checked by sample
-    paths from each bucket; missing buckets surface as a missed probe.
+    Samples local environment files, OS metadata and machine-specific editor state. Project manifests determine additional samples for dependencies and generated output. Shared editor configuration can remain tracked.
   `,
 
   remediation:
-    "Expand `.gitignore` to cover the standard buckets: env files (`.env`, `.env.local`), build artifacts (`dist/`, `build/`, `out/`), `node_modules/`, OS junk (`.DS_Store`, `Thumbs.db`), and editor state (`.idea/`, `.vscode/`). github.com/github/gitignore has community-maintained templates per language.",
+    "Ignore local environment files, build output, installed dependencies and machine-specific editor or OS files. Preserve shared editor settings and add `!.env.example` after `.env.*` for templates. Verify individual patterns with `git check-ignore -v`.",
 
   async detect(ev) {
     if (!ev.gitignore.present) return { kind: "predicate", value: false };
-    let covered = 0;
-    for (const bucket of BUCKETS) {
-      if (bucket.samples.some((p) => ev.gitignore.ignores(p))) covered += 1;
-    }
-    return { kind: "predicate", value: covered >= PRESENT_THRESHOLD };
+    const paths = ev.size_stats.files.map((f) => f.path);
+    if (ev.node_package.present) paths.push("package.json");
+    const { missing, covered, total } = missingCategories(paths, (path) =>
+      ev.gitignore.ignores(path),
+    );
+    if (covered >= Math.min(PRESENT_THRESHOLD, total)) return { kind: "predicate", value: true };
+    return {
+      kind: "predicate",
+      value: false,
+      detail: `Missing coverage for ${missing.map((g) => g.name).join(", ")}`,
+    };
   },
 
   score: { kind: "predicate", direction: "positive" },
@@ -47,6 +44,7 @@ export default defineProbe({
     {
       name: "comprehensive",
       evidence: {
+        node_package: { present: true },
         gitignore: {
           present: true,
           patterns: ["node_modules/", "dist/", ".env", ".DS_Store", ".idea/"],
@@ -58,8 +56,17 @@ export default defineProbe({
       name: "sparse",
       evidence: {
         gitignore: { present: true, patterns: ["node_modules/"] },
+        node_package: { present: true },
       },
-      expect: { reading: { kind: "predicate", value: false }, score: 0 },
+      expect: {
+        reading: {
+          kind: "predicate",
+          value: false,
+          detail:
+            "Missing coverage for local environment, OS metadata, local editor state, build output",
+        },
+        score: 0,
+      },
     },
   ],
 });

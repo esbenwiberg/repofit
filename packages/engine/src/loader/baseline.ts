@@ -4,7 +4,15 @@ import { errorMessage } from "../util/error-message.js";
 import { isObject } from "../util/is-object.js";
 import type { CorpusPin } from "./config.js";
 
+export type ProbeContext = {
+  version: string;
+  tier: string;
+  weights: Record<string, number>;
+  model?: string;
+  samples?: number;
+};
 export type Baseline = {
+  context?: Record<string, ProbeContext>;
   version: 1;
   acceptedAt: string;
   acceptedBy?: string;
@@ -72,6 +80,34 @@ export function validateBaseline(raw: unknown): Baseline {
     dimensions,
     probes,
   };
+  if (raw.context !== undefined) {
+    if (!isObject(raw.context)) throw baselineError("/context", "expected a map of probes");
+    out.context = Object.fromEntries(
+      Object.entries(raw.context).map(([id, c]) => {
+        if (
+          !isObject(c) ||
+          typeof c.version !== "string" ||
+          typeof c.tier !== "string" ||
+          !isObject(c.weights) ||
+          Object.values(c.weights).some((w) => typeof w !== "number") ||
+          (c.samples !== undefined &&
+            (typeof c.samples !== "number" || ![1, 3, 5].includes(c.samples))) ||
+          (c.model !== undefined && typeof c.model !== "string")
+        )
+          throw baselineError(`/context/${id}`, "invalid probe context");
+        return [
+          id,
+          {
+            version: c.version,
+            tier: c.tier,
+            weights: c.weights as Record<string, number>,
+            ...(typeof c.samples === "number" ? { samples: c.samples } : {}),
+            ...(typeof c.model === "string" ? { model: c.model } : {}),
+          },
+        ];
+      }),
+    );
+  }
   if (typeof raw.acceptedBy === "string") out.acceptedBy = raw.acceptedBy;
   if (typeof raw.commit === "string") out.commit = raw.commit;
   return out;

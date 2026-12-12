@@ -3,10 +3,10 @@ import { detectTestRunner } from "./_shared/test-runner.js";
 
 export default defineProbe({
   id: "tests.runner-configured",
-  version: "1.1.0",
+  version: "1.2.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "static",
-  evidence: ["node_package", "files", "size_stats"],
+  evidence: ["toolchain", "node_package", "files", "size_stats"],
 
   rationale: `
     An agent that can run tests can verify its own changes. This probe

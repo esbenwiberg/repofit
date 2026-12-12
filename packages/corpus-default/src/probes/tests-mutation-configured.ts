@@ -67,15 +67,15 @@ async function anyMatch(
 
 export default defineProbe({
   id: "tests.mutation-configured",
-  version: "1.0.1",
+  version: "1.1.0",
   dimensions: [{ id: "feedback", weight: 0.5 }],
   tier: "static",
-  evidence: ["node_package", "files", "size_stats"],
+  evidence: ["toolchain", "node_package", "files", "size_stats"],
 
   rationale: `
     A passing suite proves little about what the tests would catch. A
-    mutation-testing tool is the one configured artefact that measures
-    oracle strength: it edits the code and expects a failure. This probe
+    mutation-testing tool can reveal gaps by changing code and checking
+    whether tests reject the change. Script names only indicate intent. This probe
     checks for a configured tool (Stryker, Stryker.NET, mutmut,
     cosmic-ray, cargo-mutants, gremlins) or a package script that names or
     invokes mutation testing; it does not run one, because a mutation score
@@ -83,7 +83,7 @@ export default defineProbe({
   `,
 
   remediation:
-    "Configure a mutation tool for the stack: `@stryker-mutator/core` with `stryker.config.mjs` (JS/TS), `mutmut` under `[tool.mutmut]` in `pyproject.toml` (Python), `cargo-mutants` with `.cargo/mutants.toml` (Rust), `dotnet-stryker` with `stryker-config.json` (.NET), or `.gremlins.yaml` (Go). Start with one package and a low threshold; the first run shows which tests assert nothing.",
+    "If mutation testing fits this package, start with a small scope using Stryker, mutmut or cargo-mutants. Investigate survivors for equivalent behavior. Select a behavior-changing survivor and add a focused regression test that fails on it.",
 
   async detect(ev) {
     const runner = await detectTestRunner(ev);

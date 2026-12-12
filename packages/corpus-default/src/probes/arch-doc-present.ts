@@ -1,4 +1,5 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { architectureRoutes } from "./_shared/architecture.js";
 
 const DOC_PATHS = [
   "ARCHITECTURE.md",
@@ -11,7 +12,7 @@ const DOC_PATHS = [
 
 export default defineProbe({
   id: "arch.doc-present",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["files"],
@@ -25,15 +26,29 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add an `ARCHITECTURE.md` at the repo root, or set up `docs/architecture/` or `docs/design/`. Describe the major components, how they interact, and the invariants an agent should preserve. Even a one-pager beats nothing.",
+    "Link the existing system overview or design invariants from the project index. If missing, describe ownership and an example change path in ARCHITECTURE.md.",
 
   async detect(ev) {
-    return { kind: "predicate", value: DOC_PATHS.some((p) => ev.files.has(p)) };
+    return {
+      kind: "predicate",
+      value:
+        DOC_PATHS.some((p) => ev.files.has(p)) || (await architectureRoutes(ev.files)).length > 0,
+    };
   },
 
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "index-route",
+      evidence: {
+        files: {
+          "README.md": "[Architecture](handbook/system.md)",
+          "handbook/system.md": "# System",
+        },
+      },
+      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+    },
     {
       name: "architecture-md",
       evidence: { files: ["ARCHITECTURE.md"] },

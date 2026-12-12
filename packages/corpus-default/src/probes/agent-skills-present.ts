@@ -6,7 +6,7 @@ const SKILL = "---\nname: commit\ndescription: Use when committing work.\n---\n\
 
 export default defineProbe({
   id: "agent.skills-present",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [
     { id: "context", weight: 1 },
     { id: "feedback", weight: 0.3 },
@@ -24,9 +24,11 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add skills for repeated workflows under `.agents/skills/<name>/SKILL.md` (the shared location) and expose them to harnesses that read their own directory with a link such as `.claude/skills -> ../.agents/skills`. Good starting points: `commit`, `release`, `review`, `debug-failing-ci`.",
+    "Document repeatable, error-prone workflows as skills only when useful. Verify discovery in your client and compare task outcomes before expanding the collection. Zero skills can be appropriate.",
 
   async detect(ev) {
+    if (ev.agent_config.source === "none")
+      return { kind: "na", reason: "skill discovery unavailable" };
     const samples = distinctSkills(ev.agent_config.skills).map((s) => ({ path: s.path }));
     return { kind: "count", value: samples.length, samples };
   },
@@ -38,6 +40,11 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "unknown",
+      evidence: { agent_config: { source: "none" } },
+      expect: { reading: { kind: "na", reason: "skill discovery unavailable" }, score: null },
+    },
     {
       name: "no-skills",
       evidence: agentFixture({ files: { "AGENTS.md": "# root\n" } }),

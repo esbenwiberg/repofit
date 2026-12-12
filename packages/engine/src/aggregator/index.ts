@@ -10,6 +10,7 @@ export type DimensionResult = {
   threshold: number | null;
   gatingThreshold: number | null;
   probeCount: number;
+  unmeasured?: boolean;
 };
 
 export type Aggregated = {
@@ -47,14 +48,16 @@ function scoreDimension(dim: EffectiveDimension, results: ProbeResult[]): Dimens
   let totalWeight = 0;
   let weightedSum = 0;
   let probeCount = 0;
+  let measured = !dim.requiresTier;
 
   for (const r of results) {
     if (r.score === null) continue;
     const assignment = r.probe.dimensions.find((d) => d.id === dim.id);
     if (!assignment) continue;
-    probeCount += 1;
     const weight = overrideWeights.get(r.probe.id) ?? assignment.weight;
     if (weight <= 0) continue;
+    probeCount++;
+    if (r.probe.tier === dim.requiresTier) measured = true;
     weightedSum += r.score * weight;
     totalWeight += weight;
   }
@@ -62,8 +65,9 @@ function scoreDimension(dim: EffectiveDimension, results: ProbeResult[]): Dimens
   return {
     id: dim.id,
     name: dim.name,
-    score: totalWeight === 0 ? null : weightedSum / totalWeight,
-    gating: dim.gating,
+    score: !measured || totalWeight === 0 ? null : weightedSum / totalWeight,
+    ...(!measured ? { unmeasured: true } : {}),
+    gating: dim.gating && dim.gatingThreshold !== undefined,
     weight: dim.weight ?? 1,
     threshold: dim.threshold ?? null,
     gatingThreshold: dim.gatingThreshold ?? null,

@@ -1,6 +1,7 @@
 import { gatherAll } from "../evidence/registry.js";
 import { loadProjectConfig } from "../loader/config.js";
 import { type LoadedCorpus, loadCorpora } from "../loader/corpus.js";
+import { applyWaivers } from "../runner/tiered.js";
 import { score } from "../scorer/index.js";
 import type {
   Band,
@@ -17,12 +18,13 @@ export type ExplainOptions = {
   run?: boolean;
   cwd?: string;
   noCache?: boolean;
+  model?: string;
   judgeTransport?: "api" | "cli" | "openai" | "codex";
 };
 
 export async function explain(opts: ExplainOptions): Promise<{ stdout: string; exitCode: number }> {
   const config = opts.cwd ? await loadProjectConfig(opts.cwd) : null;
-  const corpus = await loadCorpora({ packages: config?.corpus?.map((c) => c.package) });
+  const corpus = await loadCorpora({ pins: config?.corpus });
 
   const probe = corpus.probes.find((p) => p.id === opts.id);
   if (probe) {
@@ -49,11 +51,22 @@ async function runAndTrace(probe: Probe, opts: ExplainOptions): Promise<string[]
     const config = await loadProjectConfig(cwd);
     const evidence = await gatherAll({
       cwd,
-      judge: { noCache: opts.noCache, transport: opts.judgeTransport },
+      judge: { model: opts.model, noCache: opts.noCache, transport: opts.judgeTransport },
       toolchain: config?.toolchain,
     });
-    const reading = await probe.detect(evidence);
-    return traceReadingAndScore(reading, probe.score);
+    const coverage: string[] = [];
+    const reading = await probe.detect({ ...evidence, coverage: (s) => coverage.push(s) });
+    const waived: import("../sdk/types.js").Location[] = [];
+    const filtered = applyWaivers(
+      reading,
+      config?.waivers?.filter((w) => w.probeId === probe.id) ?? [],
+      waived,
+    );
+    return [
+      ...coverage,
+      ...waived.map((l) => `waived   ${l.path}${l.range ? `:${l.range.startLine}` : ""}`),
+      ...traceReadingAndScore(filtered, probe.score),
+    ];
   } catch (err) {
     return [`(failed to run: ${errorMessage(err)})`];
   }
@@ -83,7 +96,10 @@ function traceReadingAndScore(reading: Reading, config: ScoreConfig): string[] {
 function formatReading(reading: Reading): string[] {
   switch (reading.kind) {
     case "predicate":
-      return [`reading  predicate · value=${reading.value}`];
+      return [
+        `reading  predicate · value=${reading.value}`,
+        ...(reading.detail ? [reading.detail] : []),
+      ];
     case "count":
       return [`reading  count · value=${reading.value}`];
     case "magnitude":
@@ -274,7 +290,11 @@ function formatAssignments(assignments: DimensionAssignment[]): string {
 function formatScoring(score: ScoreConfig): string[] {
   switch (score.kind) {
     case "predicate":
-      return [`predicate, direction ${score.direction}`, "  true  → 100", "  false → 0"];
+      return [
+        `predicate, direction ${score.direction}`,
+        `  true  → ${score.direction === "positive" ? 100 : 0}`,
+        `  false → ${score.direction === "positive" ? 0 : 100}`,
+      ];
     case "count":
     case "magnitude":
       return [

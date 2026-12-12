@@ -474,12 +474,11 @@ describe("explicit command/model boundaries", () => {
     });
   });
   it("times out and kills a ready descendant server inheriting checker pipes", async () => {
-    // A real passive server survives IPC disconnection when only its parent is killed.
-    const child =
-      "require('node:net').createServer().listen(0,'127.0.0.1',()=>process.send('ready'));";
+    // Keep an actual child server and inherited pipes. A shell parent avoids
+    // starting two Node runtimes serially inside the 500 ms readiness window.
     await put(
-      "check.mjs",
-      `import {spawn} from 'node:child_process'; const child = spawn(process.execPath,['-e',${JSON.stringify(child)}],{stdio:['ignore','inherit','inherit','ipc']}); child.on('message', message => { if(message==='ready') process.stdout.write('descendant:'+child.pid+'\\n'); });`,
+      "check.sh",
+      '"$1" -e \'require("node:net").createServer().listen(0,"127.0.0.1",()=>console.log("descendant:"+process.pid))\' &\nwait\n',
     );
     await put(
       "repofit.policy.json",
@@ -489,7 +488,7 @@ describe("explicit command/model boundaries", () => {
         experiments: [
           {
             id: "timeout",
-            argv: [process.execPath, "{repo}/check.mjs", "{fixture}"],
+            argv: ["/bin/sh", "{repo}/check.sh", process.execPath, "{fixture}"],
             valid: { path: "ok", content: "ok" },
             invalid: { path: "bad", content: "bad" },
             expectedDiagnostic: "never",
@@ -502,7 +501,11 @@ describe("explicit command/model boundaries", () => {
     const report = await analyzeRepository(cwd, { experiment: true });
     expect(performance.now() - started).toBeLessThan(2500);
     const executions = report.policy.experiments[0]?.executions ?? [];
-    expect(executions.every((r) => r.timedOut)).toBe(true);
+    expect(executions).toHaveLength(2);
+    expect(
+      executions.every((r) => r.timedOut),
+      executions.map((r) => r.stderr).join("\n"),
+    ).toBe(true);
     expect(report.policy.experiments[0]?.rejectsInvalid).toBe(false);
     const descendants = executions.flatMap((r) =>
       [...r.stdout.matchAll(/^descendant:(\d+)$/gm)].map((m) => Number(m[1])),
@@ -668,4 +671,39 @@ describe("shared verification descriptor", () => {
       expect((await assessReadiness(cwd)).declared).toBeNull();
     }
   });
+});
+
+it("keeps behavior unobserved by default, checks the expected response and runs cleanup on mismatch", async () => {
+  const smoke = {
+    feature: "read",
+    command: [process.execPath, "-e", "console.log('actual')"],
+    expectStdout: "expected",
+    cleanup: [process.execPath, "-e", "require('node:fs').writeFileSync('cleanup','done')"],
+  };
+  const write = () =>
+    put(
+      ".agent/verification.json",
+      JSON.stringify({
+        schema: 1,
+        source: { tool: "test", config: "test.json" },
+        features: [
+          { id: "read", name: "read", expectationSource: { kind: "accepted", reference: "S1" } },
+        ],
+        capabilities: {},
+        smoke,
+      }),
+    );
+  await write();
+  const initial = await analyzeRepository(cwd);
+  expect(initial.coverage).toMatchObject(initial.index.coverage);
+  expect(initial.readiness.observed).toEqual([]);
+  await expect(readFile(join(cwd, "cleanup"))).rejects.toMatchObject({ code: "ENOENT" });
+  const run = () => analyzeRepository(cwd, { smoke: true });
+  expect((await run()).readiness.observed).toMatchObject([
+    { passed: false, observation: { exitCode: 0, matched: false }, cleanup: { passed: true } },
+  ]);
+  expect(await readFile(join(cwd, "cleanup"), "utf8")).toBe("done");
+  smoke.expectStdout = "actual";
+  await write();
+  expect((await run()).readiness.observed).toMatchObject([{ passed: true }]);
 });

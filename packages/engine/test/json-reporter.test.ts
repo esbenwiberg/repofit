@@ -1,8 +1,14 @@
 import { describe, expect, test } from "vitest";
 import type { Aggregated } from "../src/aggregator/index.js";
 import type { LoadedCorpus } from "../src/loader/corpus.js";
+import { renderCi } from "../src/reporters/ci.js";
+import { renderHtml } from "../src/reporters/html.js";
+import { renderHuman } from "../src/reporters/human-minimal.js";
 import { buildReport, type ReportInput } from "../src/reporters/json.js";
+import { renderMarkdown } from "../src/reporters/markdown.js";
+import { buildSarif } from "../src/reporters/sarif.js";
 import type { ProbeResult } from "../src/runner/tiered.js";
+import { score } from "../src/scorer/index.js";
 import type { CommandExecution, Probe } from "../src/sdk/types.js";
 import type { Verdict } from "../src/verdict/index.js";
 
@@ -153,3 +159,29 @@ test("execution metadata is optional and preserves unsuccessful warm-ups without
   expect(after.verdict).toBe(before.verdict);
   expect(buildReport(inputFrom({ executions: [] })).executions).toEqual([]);
 });
+
+for (const direction of ["positive", "negative"] as const)
+  for (const value of [true, false]) {
+    test(`all reporters use ${direction} direction for ${value}`, async () => {
+      const probe = fakeProbe("test.direction");
+      probe.score = { kind: "predicate", direction };
+      probe.remediation = "resolve it";
+      const reading = { kind: "predicate" as const, value };
+      const input = inputFrom({
+        results: [{ probe, reading, score: score(reading, probe.score) }],
+      });
+      const pass = direction === "positive" ? value : !value;
+      const report = buildReport(input);
+      expect(report.summary).toMatchObject({ pass: pass ? 1 : 0, fail: pass ? 0 : 1 });
+      expect(report.probes[0]?.reading).toEqual(reading);
+      expect(renderHuman(input)).toContain(pass ? "PASS  test.direction" : "FAIL  test.direction");
+      expect(renderHuman(input).includes("How to fix")).toBe(!pass);
+      expect(renderMarkdown(input).includes("resolve it")).toBe(!pass);
+      expect(buildSarif(input).runs[0]?.results).toHaveLength(pass ? 0 : 1);
+      expect(renderHtml(input)).toContain(pass ? "probe v-pass" : "probe v-fail");
+      expect(renderHtml(input)).toContain(
+        `true → <strong>${direction === "positive" ? 100 : 0}</strong>`,
+      );
+      expect((await renderCi(input)).stdout).toContain("ADVISORY");
+    });
+  }

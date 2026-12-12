@@ -4,14 +4,18 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 const DANGEROUS_PATTERNS: { pattern: RegExp; message: string }[] = [
   { pattern: /\brm\s+-rf\b/, message: "uses rm -rf" },
   { pattern: /--no-verify\b/, message: "bypasses git hooks (--no-verify)" },
-  { pattern: /--force\b|\s-f\b(?!ile)/, message: "uses --force / -f" },
+  {
+    pattern:
+      /(?:^|\s)--force(?:\s|=|$)|(?:^|[;&|]\s*)(?:git\s+(?:push|clean|reset|branch|checkout|rm)|rm|npm|pnpm|yarn)\s+(?:[^;&|]*?\s)?-f(?:\s|$)/,
+    message: "uses --force / -f",
+  },
   { pattern: /\bcurl\s.*\|\s*(sh|bash|zsh)\b/, message: "pipes curl into a shell" },
   { pattern: /\bsudo\b/, message: "invokes sudo" },
 ];
 
 export default defineProbe({
   id: "safety.dangerous-script-flags",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "safety", weight: 1 }],
   tier: "static",
   evidence: ["node_package"],
@@ -24,14 +28,22 @@ export default defineProbe({
   `,
 
   remediation:
-    "Remove dangerous flags from npm scripts where possible: prefer `rimraf dist` over `rm -rf dist`, drop `--no-verify` (fix the hook instead), avoid `--force` and `sudo`, and never pipe `curl … | bash`. If a script genuinely needs one of these (e.g., `rm -rf dist` is fine for a clean step), assess its targets, permissions and failure behavior, narrow its scope, and use an explicit location-scoped RepoFit waiver with a reason and expiry when the risk is justified. Comments can preserve that rationale; they do not suppress this finding.",
+    "Review the flagged command and its targets, permissions and failure behavior. Limit cleanup to verified build outputs and remove unnecessary force or hook-bypass flags. Use an expiring location-scoped waiver only after reviewing the remaining risk. Move examples out of runnable scripts.",
 
   async detect(ev) {
     if (!ev.node_package.present) return { kind: "na", reason: "no package.json" };
     const items: InventoryItem[] = [];
     for (const [name, body] of Object.entries(ev.node_package.scripts)) {
+      const script = body
+        .split(/\r?\n/)
+        .map((line) => line.replace(/(^|\s)#.*$/, " "))
+        .join(";");
+      const commands = script
+        .split(/&&|\|\||;/)
+        .map((part) => part.trim())
+        .filter((part) => !/^(:|echo|printf)\s/.test(part));
       for (const { pattern, message } of DANGEROUS_PATTERNS) {
-        if (pattern.test(body)) {
+        if (commands.some((command) => pattern.test(command))) {
           items.push({
             location: { path: `package.json#scripts.${name}` },
             severity: "warn",
@@ -50,6 +62,43 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "documented-flags",
+      evidence: {
+        node_package: {
+          present: true,
+          scripts: { docs: "echo 'git push --force' # sudo rm -rf dist" },
+        },
+      },
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "file-selection-is-not-force",
+      evidence: {
+        node_package: {
+          present: true,
+          scripts: { build: "docker build -f Dockerfile .", make: "make -f Makefile" },
+        },
+      },
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "force-push",
+      evidence: { node_package: { present: true, scripts: { push: "git push origin -f" } } },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "package.json#scripts.push" },
+              severity: "warn",
+              message: 'script "push" uses --force / -f',
+            },
+          ],
+        },
+        score: 70,
+      },
+    },
     {
       name: "no-package-json",
       evidence: { node_package: { present: false } },

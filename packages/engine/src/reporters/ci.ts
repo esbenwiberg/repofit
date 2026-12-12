@@ -25,7 +25,11 @@ export async function renderCi(input: CiRenderInput): Promise<CiRender> {
 
   const costText = report.cost ? `  executed ${(report.cost.executedMs / 1000).toFixed(1)}s` : "";
   const headline = `repofit: fitness ${score} (${baselineText}${deltaText})  ${report.config.gateMode}  ${verdictText}${costText}`;
-  const stdout = [headline, ...failureDetail(report, input.verdict.reasons)].join("\n");
+  const stdout = [
+    headline,
+    ...(input.notices ?? []),
+    ...failureDetail(report, input.verdict.reasons),
+  ].join("\n");
 
   const annotations = input.githubActions ? githubAnnotations(input.results) : [];
 
@@ -58,7 +62,7 @@ function failureDetail(report: Report, reasons: readonly string[]): string[] {
 function githubAnnotations(results: ProbeResult[]): string[] {
   const out: string[] = [];
   for (const r of results) {
-    if (r.reading.kind !== "inventory") continue;
+    if (r.advisory || r.reading.kind !== "inventory") continue;
     for (const item of r.reading.items) {
       out.push(annotationLine(r.probe.id, item.severity, item.location, item.message));
     }
@@ -72,7 +76,7 @@ function annotationLine(
   location: { path: string; range?: { startLine: number; endLine?: number } },
   message: string,
 ): string {
-  const level = severity === "error" ? "error" : "warning";
+  const level = severity === "error" ? "error" : severity === "info" ? "notice" : "warning";
   const params: string[] = [`file=${escapeAnnotationParam(location.path)}`];
   if (location.range?.startLine !== undefined) params.push(`line=${location.range.startLine}`);
   if (location.range?.endLine !== undefined) params.push(`endLine=${location.range.endLine}`);

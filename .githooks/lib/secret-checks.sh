@@ -19,10 +19,15 @@ fi
 
 echo -e "${YELLOW}🔍 scanning staged changes for secrets...${NC}"
 
-if gitleaks protect --staged --redact --no-banner --verbose; then
+if gitleaks git --pre-commit --staged --redact --no-banner --exit-code 42; then
     echo -e "${GREEN}✓ no secrets detected${NC}"
     exit 0
 else
+    status=$?
+    if [ "$status" -ne 42 ]; then
+        echo -e "${RED}✗ secret scan failed (exit $status) — check gitleaks configuration${NC}"
+        exit "$status"
+    fi
     echo -e "${RED}✗ secrets detected — commit blocked${NC}"
     echo -e "${YELLOW}Remove the secret, then re-stage and commit.${NC}"
     echo -e "${YELLOW}If this is a false positive, add an inline allowlist comment${NC}"

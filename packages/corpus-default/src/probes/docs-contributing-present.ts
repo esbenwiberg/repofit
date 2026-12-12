@@ -2,6 +2,7 @@ import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
 const ROOT_FILES = [
   "CONTRIBUTING.md",
+  "CONTRIBUTING.adoc",
   "CONTRIBUTING",
   "CONTRIBUTING.rst",
   "CONTRIBUTING.txt",
@@ -18,7 +19,7 @@ const GUIDE_NAME = /(?:^|\/)contribut(?:ing(?:[-_.][\w-]*)?|or[-_][\w-]*)\.(?:md
 
 export default defineProbe({
   id: "docs.contributing-present",
-  version: "1.0.1",
+  version: "1.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["files", "size_stats"],
@@ -37,6 +38,12 @@ export default defineProbe({
     if (ROOT_FILES.some((p) => ev.files.has(p))) {
       return { kind: "predicate", value: true };
     }
+    const readme = await ev.files.readText("README.md");
+    if (
+      readme &&
+      /^#{1,6}\s+(?:contributing|how to contribute|contribution guide)\s*\n\s*[^\s#]/im.test(readme)
+    )
+      return { kind: "predicate", value: true };
     const guide = ev.size_stats.files.some(
       (f) => GUIDE_DIRS.test(f.path) && GUIDE_NAME.test(f.path),
     );
@@ -46,6 +53,11 @@ export default defineProbe({
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "embedded-contribution-guide",
+      evidence: { files: { "README.md": "## How to contribute\n\nRun tests and submit a PR." } },
+      expect: { reading: { kind: "predicate", value: true }, score: 100 },
+    },
     {
       name: "root-contributing",
       evidence: {

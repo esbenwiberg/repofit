@@ -1,14 +1,14 @@
 import type { InventoryItem, Severity } from "@esbenwiberg/repofit/sdk";
-import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { defineProbe, testCode } from "@esbenwiberg/repofit/sdk";
 
-const TEST_FILE = /(?:\.test\.|\.spec\.|__tests__|^tests?\/|^e2e\/)/i;
-const SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|cs|go|rs|java|kt)$/i;
-const SKIP_DIRS = /(?:^|\/)(?:node_modules|dist|build|coverage|\.next|\.nuxt|out|target|bin|obj)\//;
+import { discoverTests } from "./_shared/test-discovery.js";
 
 const WALL_CLOCK_TIME = [
   /\bDate\.now\s*\(/,
   /\bnew\s+Date\s*\(\s*\)/,
   /\btime\.time\s*\(/,
+  /\btime\.Now\s*\(/,
+  /\bDateTime\.(?:UtcNow|Now)\b/,
   /\bInstant\.now\s*\(/,
 ];
 
@@ -78,7 +78,9 @@ const FLAKE_PATTERNS: {
   },
   {
     matches: (line) =>
-      /\bMath\.random\s*\(|\brandomUUID\s*\(|\brandint\s*\(|\brandom\.\w+\s*\(/.test(line),
+      /\bMath\.random\s*\(|\brandomUUID\s*\(|\brandint\s*\(|\brandom\.(?!seed\b)\w+\s*\(/.test(
+        line,
+      ),
     severity: "warn",
     message: "uses randomness without an obvious seed",
   },
@@ -102,7 +104,7 @@ const FLAKE_PATTERNS: {
 
 export default defineProbe({
   id: "tests.deterministic",
-  version: "1.0.1",
+  version: "1.1.0",
   dimensions: [
     { id: "feedback", weight: 1 },
     { id: "latency", weight: 0.3 },
@@ -122,26 +124,27 @@ export default defineProbe({
   `,
 
   remediation:
-    "Remove focused tests before committing, turn skips into tracked TODOs, seed randomness, inject or freeze clocks for ambient time, replace fixed sleeps with condition waits, and mock or record external network calls. Deterministic failures are the currency agents can spend.",
+    "Reproduce the suspect case with the failing seed and environment. Review focused or skipped cases, freeze clocks, wait for observable conditions and isolate live dependencies. Keep a monitored run with an owner and expiry for any temporary quarantine.",
 
   async detect(ev) {
-    const testPaths = ev.size_stats.files
-      .map((f) => f.path)
-      .filter((p) => SOURCE_FILE.test(p) && TEST_FILE.test(p) && !SKIP_DIRS.test(`/${p}`))
-      .sort();
+    const testPaths = discoverTests(ev.size_stats.files);
 
     if (testPaths.length === 0) {
       return { kind: "na", reason: "no test files detected" };
     }
 
     const items: InventoryItem[] = [];
+    let read = 0;
     for (const path of testPaths) {
       const text = await ev.files.readText(path);
-      if (!text) continue;
-      const localFetch = bindsFetchLocally(text);
-      const lines = text.split(/\n/);
+      if (text === undefined) continue;
+      read++;
+      const code = testCode(path, text);
+      const localFetch = bindsFetchLocally(code);
+      const lines = code.split(/\n/);
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i] ?? "";
+        if (/^\s*(?:\/\/|#|\*)/.test(line)) continue;
         for (const { matches, severity, message } of FLAKE_PATTERNS) {
           if (matches(line, localFetch)) {
             items.push({
@@ -154,6 +157,7 @@ export default defineProbe({
       }
     }
 
+    if (!read) return { kind: "na", reason: "test files declared but unreadable" };
     return { kind: "inventory", items };
   },
 
@@ -164,6 +168,29 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "quoted-and-live-clock",
+      evidence: {
+        files: {
+          "clock.test.ts":
+            'const cases = ["Date.now()", "Instant.now()", "time.Now()"]; // Date.now()\nconst actual = Date.now();',
+        },
+        size_stats: { files: [{ path: "clock.test.ts" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "clock.test.ts", range: { startLine: 2 } },
+              severity: "warn",
+              message: "depends on wall-clock time",
+            },
+          ],
+        },
+        score: 80,
+      },
+    },
     {
       name: "no-tests",
       evidence: {

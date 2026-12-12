@@ -1,10 +1,13 @@
-import type { NodePackageEvidence, ToolchainEvidence } from "@esbenwiberg/repofit/sdk";
+import type { ToolchainEvidence } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { scriptRef, scriptResolver } from "./_shared/agent-commands.js";
+import { agentFixture } from "./_shared/agent-evidence-fixture.js";
 
 const CODE_FENCE_RE = /```(?:sh|bash|shell|zsh|console|bashrc)?\s*\n([\s\S]*?)```/g;
 
-const NODE_CMD_RE = /^[ \t]*\$?[ \t]*(npm|pnpm|yarn|bun)[ \t]+(\S+)(?:[ \t]+(\S+))?/gm;
-const GENERIC_CMD_RE = /^[ \t]*\$?[ \t]*([A-Za-z][\w-]*)\b/gm;
+import { joinPath } from "./_shared/repo-path.js";
+
+const NODE_CMD_RE = /^(npm|pnpm|yarn|bun)\s+/;
 
 const NODE_BUILTINS = new Set([
   "install",
@@ -81,35 +84,28 @@ const STACK_RUNNABLE_PREFIXES: Record<string, readonly string[]> = {
 
 type CmdRef = {
   line: number;
-  raw: string;
+  directory: string;
   // First word — `npm`, `pnpm`, `pytest`, `dotnet`, `go`, etc.
   head: string;
   // For npm/pnpm/yarn/bun: the script name (or builtin verb). Empty otherwise.
   script: string;
-  runnable: boolean;
+  selector?: string;
+  explicit?: boolean;
 };
 
 export default defineProbe({
   id: "readme.commands-runnable",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
-  evidence: ["files", "node_package", "toolchain"],
+  evidence: ["size_stats", "files", "node_package", "toolchain"],
 
   rationale: `
-    The README is the first thing an agent reads when it lands. If the
-    commands it lists don't actually work, the agent will copy them and
-    immediately fail. This probe extracts package-manager invocations
-    (\`npm run X\`, \`pnpm test\`), Python tool calls (\`pytest\`,
-    \`ruff check\`), .NET commands (\`dotnet build\`), and Go commands
-    (\`go test\`) from fenced code blocks in README.md and checks each
-    against the actual scripts / detected toolchain. Package-manager
-    builtins and standard SDK commands (\`dotnet build\`,
-    \`go test ./...\`) always count as runnable.
+    Check fenced commands against workspace script declarations and recognized
+    stack tools. Recognition is static evidence only. No command is executed.
   `,
-
   remediation:
-    "For each broken reference, either configure the missing tool/script or update the README to use a command that actually works. Keep code blocks copy-pasteable — if the agent has to interpret 'replace X with your-script', it will guess wrong.",
+    "Verify the example in its intended directory, mention prerequisites and show an expected result. Update stale workspace selectors and script names.",
 
   async detect(ev) {
     const readme = await ev.files.readText("README.md");
@@ -123,17 +119,46 @@ export default defineProbe({
       };
     }
 
-    const refs = extractRefs(readme);
+    const skipped: number[] = [];
+    const missing: number[] = [];
+    const refs = extractRefs(readme, skipped);
     if (refs.length === 0) {
-      return { kind: "na", reason: "no commands referenced in README" };
+      if (skipped.length)
+        ev.coverage?.(
+          `Skipped unsupported package commands on README.md lines ${skipped.join(", ")}`,
+        );
+      return {
+        kind: "na",
+        reason: skipped.length
+          ? "no supported README commands"
+          : "no commands referenced in README",
+      };
     }
 
-    let runnable = 0;
+    const resolve = scriptResolver(ev.node_package, ev.size_stats, ev.files);
+    let runnable = 0,
+      checked = 0;
     for (const ref of refs) {
-      ref.runnable = isRunnable(ref, ev.node_package, ev.toolchain);
-      if (ref.runnable) runnable += 1;
+      const before = runnable;
+      if (ref.script) {
+        if (!ref.explicit && NODE_BUILTINS.has(ref.script)) runnable++;
+        else {
+          const manifest = await resolve(ref.directory, ref.selector);
+          if (!manifest && (ref.selector || ref.directory)) {
+            skipped.push(ref.line);
+            continue;
+          }
+          if (manifest && Object.hasOwn(manifest.scripts, ref.script)) runnable++;
+        }
+      } else if (isRunnable(ref, ev.toolchain)) runnable++;
+      if (runnable === before) missing.push(ref.line);
+      checked++;
     }
-    const pct = Math.round((runnable / refs.length) * 100);
+    ev.coverage?.(
+      `Static checks for ${checked} README commands. Unmatched lines: ${missing.join(", ") || "none"}. Skipped package-manager lines: ${skipped.join(", ") || "none"}.`,
+    );
+    if (!checked) return { kind: "na", reason: "workspace selection could not be resolved" };
+    const pct = Math.round((runnable / checked) * 100);
     return { kind: "magnitude", value: pct, unit: "%" };
   },
 
@@ -149,6 +174,34 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "directory-inside-one-fence",
+      evidence: {
+        ...agentFixture({
+          files: {
+            "README.md":
+              "```sh\ncd packages/client && npm run build\nnpm run missing\n```\n```\nnpm run missing\n```",
+            "packages/client/package.json": '{"scripts":{"build":"vite"}}',
+          },
+        }),
+        node_package: { present: true, scripts: { missing: "tsc" } },
+      },
+      expect: { reading: { kind: "magnitude", value: 67, unit: "%" }, score: 50 },
+    },
+    {
+      name: "workspace-scripts-and-explicit-builtins",
+      evidence: {
+        ...agentFixture({
+          files: {
+            "README.md":
+              "```sh\nnpm -w app run dev\npnpm --filter app run dev\nyarn workspace app run dev\nnpm run install\n```",
+            "apps/ui/package.json": '{"name":"app","scripts":{"dev":"vite"}}',
+          },
+        }),
+        node_package: { present: true, scripts: {} },
+      },
+      expect: { reading: { kind: "magnitude", value: 75, unit: "%" }, score: 50 },
+    },
     {
       name: "no-readme",
       evidence: { node_package: { present: true }, files: [] },
@@ -272,53 +325,48 @@ export default defineProbe({
 // `repofit`, prose) is ignored — counted neither as runnable nor broken.
 const STACK_TOOLS = new Set<string>([...Object.values(STACK_RUNNABLE_PREFIXES).flat()]);
 
-function extractRefs(readme: string): CmdRef[] {
+function extractRefs(readme: string, skipped: number[]): CmdRef[] {
   const refs: CmdRef[] = [];
-  CODE_FENCE_RE.lastIndex = 0;
   for (const fence of readme.matchAll(CODE_FENCE_RE)) {
     const block = fence[1] ?? "";
-    const blockStart = (fence.index ?? 0) + (fence[0]?.indexOf(block) ?? 0);
-
-    // First pass: node package-manager commands (we capture the script slot).
-    NODE_CMD_RE.lastIndex = 0;
-    const nodeHits = new Set<number>();
-    for (const m of block.matchAll(NODE_CMD_RE)) {
-      const head = m[1];
-      const verb = m[2];
-      const next = m[3];
-      if (!head || !verb) continue;
-      const script = verb === "run" ? (next ?? "") : verb;
-      if (script.length === 0) continue;
-      const offset = (m.index ?? 0) + blockStart;
-      const line = (readme.slice(0, offset).match(/\n/g)?.length ?? 0) + 1;
-      nodeHits.add(line);
-      refs.push({ line, raw: m[0], head, script, runnable: false });
-    }
-
-    // Second pass: stack-specific tool invocations (pytest, dotnet, go, …).
-    // We ONLY capture known stack tools to avoid false positives on prose,
-    // file paths, or fictional command names that happen to start a line.
-    GENERIC_CMD_RE.lastIndex = 0;
-    for (const m of block.matchAll(GENERIC_CMD_RE)) {
-      const head = m[1];
-      if (!head) continue;
-      if (!STACK_TOOLS.has(head)) continue;
-      const offset = (m.index ?? 0) + blockStart;
-      const line = (readme.slice(0, offset).match(/\n/g)?.length ?? 0) + 1;
-      if (nodeHits.has(line)) continue;
-      refs.push({ line, raw: m[0], head, script: "", runnable: false });
+    const start = readme.slice(0, fence.index).split("\n").length + 1;
+    let dir: string | null = "";
+    for (const [index, raw] of block.split("\n").entries()) {
+      const line = start + index;
+      for (const part of raw.split(/\s*&&\s*/)) {
+        const command = part.trim().replace(/^\$\s*/, "");
+        if (/^cd\s/.test(command)) {
+          const path = /^cd\s+([\w./-]+)$/.exec(command)?.[1];
+          dir = dir !== null && path && !path.startsWith("/") ? joinPath(dir, path) : null;
+          continue;
+        }
+        const head = NODE_CMD_RE.exec(command)?.[1];
+        if (head) {
+          const parsed = scriptRef(command);
+          if (!parsed || dir === null) {
+            skipped.push(line);
+            continue;
+          }
+          refs.push({
+            line,
+            head,
+            directory: dir,
+            script: parsed.name,
+            selector: parsed.selector,
+            explicit: parsed.explicit,
+          });
+          continue;
+        }
+        const tool = command.split(/\s+/)[0];
+        if (tool && STACK_TOOLS.has(tool))
+          refs.push({ line, head: tool, script: "", directory: dir ?? "" });
+      }
     }
   }
   return refs;
 }
 
-function isRunnable(ref: CmdRef, node: NodePackageEvidence, toolchain: ToolchainEvidence): boolean {
-  // Node package-manager commands
-  if (ref.head === "npm" || ref.head === "pnpm" || ref.head === "yarn" || ref.head === "bun") {
-    if (NODE_BUILTINS.has(ref.script)) return true;
-    if (!node.present) return false;
-    return ref.script in node.scripts;
-  }
+function isRunnable(ref: CmdRef, toolchain: ToolchainEvidence): boolean {
   // Stack-specific tool invocations.
   for (const stack of toolchain.stacks) {
     const prefixes = STACK_RUNNABLE_PREFIXES[stack];

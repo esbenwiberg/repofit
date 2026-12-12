@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { agentConfigSubsystem } from "../src/evidence/subsystems/agent-config.js";
+import { filesSubsystem } from "../src/evidence/subsystems/files.js";
 import { buildAgentConfigEvidence } from "../src/fixtures/agent-config.js";
 
 function git(cwd: string, ...args: string[]): string {
@@ -59,6 +60,32 @@ describe("agent_config subsystem", () => {
     expect(ev.skills).toEqual([]);
     expect(ev.harnessConfig).toEqual([]);
     expect(ev.source).toBe("none");
+  });
+
+  test("file evidence and root guidance stay in the project through symlinks", async () => {
+    const cwd = join(tmp, "project");
+    mkdirSync(cwd);
+    writeFileSync(join(tmp, "external.md"), "outside");
+    writeFileSync(join(cwd, "shared.md"), "inside");
+    symlinkSync("../external.md", join(cwd, "AGENTS.md"));
+    symlinkSync("shared.md", join(cwd, "CLAUDE.md"));
+    const files = await filesSubsystem.gather({ cwd });
+    expect(files.has("AGENTS.md")).toBe(false);
+    expect(await files.readText("../external.md")).toBeUndefined();
+    expect(await files.readText("AGENTS.md")).toBeUndefined();
+    expect(await files.readText("CLAUDE.md")).toBe("inside");
+    expect((await agentConfigSubsystem.gather({ cwd })).guidance.map((f) => f.path)).toEqual([
+      "CLAUDE.md",
+    ]);
+  });
+
+  test("configured Gemini names are discovered on disk", async () => {
+    mkdirSync(join(tmp, ".gemini"));
+    writeFileSync(join(tmp, ".gemini/settings.json"), '{"context":{"fileName":"TEAM.md"}}');
+    writeFileSync(join(tmp, "TEAM.md"), "Run tests");
+    const agent = await agentConfigSubsystem.gather({ cwd: tmp });
+    expect(agent.has("TEAM.md")).toBe(true);
+    expect(agent.instructionFiles.map((f) => f.path)).toEqual(["TEAM.md"]);
   });
 
   test("CLAUDE.md present → found with byte and line count", async () => {

@@ -52,6 +52,15 @@ export function createProgram(): Command {
   program
     .command("check", { isDefault: true })
     .description("Run probes against the repo and emit a fitness score.")
+    .option("--model <name>", "Judge model for reasoned checks.")
+    .option(
+      "--timing-samples <n>",
+      "Measure latency 1, 3 or 5 times after warm-up (executed tier).",
+      Number,
+    )
+    .option("--plan", "Print resolved toolchain commands without running probes.")
+    .option("--diagnostics", "Include bounded, best-effort redacted command output in reports.")
+    .option("--profile <name>", "Choose default or core. Core treats policy probes as advisory.")
     .option("--probe <id>", "Run a single probe by id (debugging the corpus).")
     .option("--cwd <path>", "Working directory.", process.cwd())
     .option("--init", "Write a starter repofit.config.json and exit.")
@@ -97,6 +106,11 @@ export function createProgram(): Command {
         sarif?: string;
         comment?: string;
         include: string[];
+        model?: string;
+        profile?: "core" | "default";
+        timingSamples?: number;
+        plan?: boolean;
+        diagnostics?: boolean;
         cache: boolean;
         judgeTransport?: string;
         reporter: string[];
@@ -116,7 +130,13 @@ export function createProgram(): Command {
         if (opts.json) output = "json";
         else if (opts.ci) output = "ci";
         try {
+          if (opts.profile !== undefined && !["core", "default"].includes(opts.profile))
+            throw new Error("--profile must be core or default");
           const exitCode = await check({
+            profile: opts.profile,
+            timingSamples: opts.timingSamples,
+            plan: opts.plan,
+            diagnostics: opts.diagnostics,
             cwd: opts.cwd,
             probe: opts.probe,
             init: opts.init,
@@ -129,6 +149,7 @@ export function createProgram(): Command {
             comment: opts.comment,
             include: opts.include,
             noCache: opts.cache === false,
+            model: opts.model,
             judgeTransport: opts.judgeTransport as "api" | "cli" | "openai" | "codex" | undefined,
             reporter: opts.reporter,
           });
@@ -146,6 +167,10 @@ export function createProgram(): Command {
       "Opt-in advisory policy, structural contradiction and verification readiness analysis.",
     )
     .option("--cwd <path>", "Repository directory.", process.cwd())
+    .option(
+      "--smoke",
+      "Run a trusted finite smoke command and cleanup from .agent/verification.json in this checkout.",
+    )
     .option("--judge", "Review bounded packets with the existing judge (may incur model cost).")
     .option(
       "--experiment",
@@ -158,6 +183,7 @@ export function createProgram(): Command {
     .action(
       async (opts: {
         cwd: string;
+        smoke?: boolean;
         judge?: boolean;
         experiment?: boolean;
         rehash?: boolean;
@@ -188,13 +214,14 @@ export function createProgram(): Command {
     .command("comments [paths...]")
     .description("Enforce no comments in JS/TS files. Suggest what to replace each comment with.")
     .option("--cwd <path>", "Working directory inside the Git worktree.", process.cwd())
+    .option("--focused", "Report only exact redundant edits and concrete policy candidates.")
     .option("--base <ref>", "Only check current lines added or changed since this Git commit.")
     .option("--write", "Remove only clearly redundant comments from the working tree.")
     .option("--json", "Emit recommendations and any exact removal edits as JSON.")
     .action(
       async (
         paths: string[],
-        opts: { cwd: string; base?: string; write?: boolean; json?: boolean },
+        opts: { cwd: string; focused?: boolean; base?: string; write?: boolean; json?: boolean },
       ) => {
         try {
           const { comments } = await import("./comments.js");
@@ -209,7 +236,25 @@ export function createProgram(): Command {
     );
 
   program
+    .command("guidance")
+    .description("Show repository instruction discovery by client as JSON.")
+    .option("--cwd <path>", "Repository root.", process.cwd())
+    .option("--directory <path>", "Repository-relative directory.", ".")
+    .action(async (opts: { cwd: string; directory: string }) => {
+      const { agentConfigSubsystem } = await import("../evidence/subsystems/agent-config.js");
+      const { traceGuidance } = await import("../evidence/subsystems/guidance-trace.js");
+      console.log(
+        JSON.stringify(
+          traceGuidance(await agentConfigSubsystem.gather({ cwd: opts.cwd }), opts.directory),
+          null,
+          2,
+        ),
+      );
+    });
+
+  program
     .command("explain <id>")
+    .option("--model <name>", "Judge model for --run.")
     .description("Show the rationale, scoring, and fixtures for a probe or dimension.")
     .option(
       "--run",
@@ -224,7 +269,13 @@ export function createProgram(): Command {
     .action(
       async (
         id: string,
-        opts: { run?: boolean; cwd: string; cache: boolean; judgeTransport?: string },
+        opts: {
+          model?: string;
+          run?: boolean;
+          cwd: string;
+          cache: boolean;
+          judgeTransport?: string;
+        },
       ) => {
         const validTransports = ["api", "openai", "cli", "codex"];
         if (opts.judgeTransport !== undefined && !validTransports.includes(opts.judgeTransport)) {
@@ -239,6 +290,7 @@ export function createProgram(): Command {
             run: opts.run,
             cwd: opts.cwd,
             noCache: opts.cache === false,
+            model: opts.model,
             judgeTransport: opts.judgeTransport as "api" | "cli" | "openai" | "codex" | undefined,
           });
           process.stdout.write(stdout);

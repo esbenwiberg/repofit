@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import type { GatherContext, SizeStatsEvidence, SizeStatsFile } from "../../sdk/types.js";
 import { countLines } from "../../util/count-lines.js";
@@ -60,6 +60,7 @@ export const sizeStatsSubsystem = {
       files,
       totalBytes,
       totalFiles: files.length,
+      trackedPaths: paths,
       totalBytesEffective,
       totalFilesEffective,
       source: "git-ls-files",
@@ -124,7 +125,7 @@ async function describeFile(
   const abs = join(cwd, path);
   let bytes: number;
   try {
-    const s = await stat(abs);
+    const s = await lstat(abs);
     if (!s.isFile()) return null;
     bytes = s.size;
   } catch {

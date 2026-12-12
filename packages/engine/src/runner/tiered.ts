@@ -1,6 +1,13 @@
 import type { Waiver } from "../loader/config.js";
 import { score } from "../scorer/index.js";
-import { type EvidenceMap, type Probe, type Reading, TIERS, type Tier } from "../sdk/types.js";
+import {
+  type EvidenceMap,
+  type Location,
+  type Probe,
+  type Reading,
+  TIERS,
+  type Tier,
+} from "../sdk/types.js";
 import { errorMessage } from "../util/error-message.js";
 import { startTimer } from "../util/timing.js";
 
@@ -9,6 +16,10 @@ export type ProbeResult = {
   reading: Reading;
   score: number | null;
   durationMs?: number;
+  waived?: Location[];
+  advisory?: boolean;
+  coverage?: string[];
+  judgeInput?: { characters: number; fromCache: boolean };
 };
 
 export type RunOptions = {
@@ -108,8 +119,25 @@ async function runOne(
 ): Promise<ProbeResult> {
   const elapsed = startTimer();
   let reading: Reading;
+  const coverage: string[] = [];
+  let judgeInput: ProbeResult["judgeInput"];
   try {
-    reading = await probe.detect(evidence);
+    const scope = { ...evidence, coverage: (detail: string) => coverage.push(detail) };
+    reading = await probe.detect(
+      probe.tier !== "reasoned"
+        ? scope
+        : {
+            ...scope,
+            judge: {
+              ...evidence.judge,
+              async score(req) {
+                const response = await evidence.judge.score(req);
+                judgeInput = { characters: req.input.length, fromCache: response.fromCache };
+                return response;
+              },
+            },
+          },
+    );
   } catch (err) {
     return {
       probe,
@@ -119,11 +147,20 @@ async function runOne(
     };
   }
 
-  const filtered = applyWaivers(reading, waivers);
+  const waived: Location[] = [];
+  const filtered = applyWaivers(reading, waivers, waived);
 
   try {
     const result = score(filtered, probe.score);
-    return { probe, reading: filtered, score: result, durationMs: elapsed() };
+    return {
+      probe,
+      reading: filtered,
+      ...(judgeInput ? { judgeInput } : {}),
+      ...(coverage.length ? { coverage } : {}),
+      ...(waived.length ? { waived } : {}),
+      score: result,
+      durationMs: elapsed(),
+    };
   } catch (err) {
     return {
       probe,
@@ -134,31 +171,39 @@ async function runOne(
   }
 }
 
-function applyWaivers(reading: Reading, waivers: Waiver[]): Reading {
-  if (waivers.length === 0) return reading;
-  if (reading.kind === "inventory") {
-    const items = reading.items.filter(
-      (item) => !waivers.some((w) => matchesWaiver(w, item.location.path)),
-    );
-    if (items.length === reading.items.length) return reading;
-    return { kind: "inventory", items };
+export function expired(w: Waiver, today = new Date().toISOString().slice(0, 10)): boolean {
+  return !!w.expires && w.expires.slice(0, 10) < today;
+}
+
+export function applyWaivers(
+  reading: Reading,
+  waivers: Waiver[],
+  waived: Location[] = [],
+): Reading {
+  if (!waivers.length) return reading;
+  const active = waivers.filter((w) => !expired(w));
+  function keep(loc: Location): boolean {
+    if (!active.some((w) => matchesWaiver(w, loc))) return true;
+    waived.push(loc);
+    return false;
   }
-  if (reading.kind === "count") {
-    const samples = reading.samples ?? [];
-    if (samples.length === 0) return reading;
-    const kept = samples.filter((loc) => !waivers.some((w) => matchesWaiver(w, loc.path)));
-    if (kept.length === samples.length) return reading;
-    const drop = samples.length - kept.length;
+  if (reading.kind === "inventory")
+    return { ...reading, items: reading.items.filter((item) => keep(item.location)) };
+  if (reading.kind === "count" && reading.samples) {
+    const samples = reading.samples.filter(keep);
     return {
-      kind: "count",
-      value: Math.max(0, reading.value - drop),
-      samples: kept,
+      ...reading,
+      value: Math.max(0, reading.value - (reading.samples.length - samples.length)),
+      samples,
     };
   }
   return reading;
 }
 
-function matchesWaiver(waiver: Waiver, path: string): boolean {
-  const [waivedPath] = waiver.location.split(":", 1);
-  return waivedPath === path;
+function matchesWaiver(waiver: Waiver, loc: Location): boolean {
+  if (waiver.location === loc.path) return true;
+  const suffix = /:(\d+)$/.exec(waiver.location);
+  if (!suffix || !loc.range || waiver.location.slice(0, suffix.index) !== loc.path) return false;
+  const line = Number(suffix[1]);
+  return line >= loc.range.startLine && line <= (loc.range.endLine ?? loc.range.startLine);
 }

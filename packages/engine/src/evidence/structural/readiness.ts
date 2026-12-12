@@ -1,3 +1,4 @@
+import { commandsSubsystem } from "../subsystems/commands.js";
 import { safeRead } from "./indexer.js";
 import type { AnalysisReport } from "./types.js";
 
@@ -120,4 +121,59 @@ export async function assessReadiness(cwd: string): Promise<AnalysisReport["read
     );
   }
   return result;
+}
+
+function argv(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 64 &&
+    value.every((v) => typeof v === "string" && v.trim() && !v.includes("\0"))
+  );
+}
+
+export async function observeSmoke(cwd: string, readiness: AnalysisReport["readiness"]) {
+  const declaration = readiness.declared as {
+    features: { id: string }[];
+    smoke?: Record<string, unknown>;
+  } | null;
+  const smoke = declaration?.smoke;
+  if (
+    !smoke ||
+    !declaration?.features.some((f) => f.id === smoke.feature) ||
+    !argv(smoke.command) ||
+    !argv(smoke.cleanup) ||
+    typeof smoke.expectStdout !== "string" ||
+    !smoke.expectStdout.trim()
+  ) {
+    readiness.unknowns.push(
+      "Smoke skipped. Supply a declared feature id, command and cleanup argv, and nonempty expectStdout.",
+    );
+    return;
+  }
+  const runner = commandsSubsystem.gather({ cwd });
+  const attempt = async (command: string[], expected?: string) => {
+    const run = await runner.run({ argv: command, killProcessGroup: true, timeoutMs: 15000 });
+    const matched = expected === undefined ? undefined : run.stdout.includes(expected);
+    return {
+      exitCode: run.exitCode,
+      timedOut: run.timedOut,
+      durationMs: run.durationMs,
+      matched,
+      passed: run.exitCode === 0 && !run.timedOut && matched !== false,
+    };
+  };
+  let observation: Awaited<ReturnType<typeof attempt>> | undefined;
+  try {
+    observation = await attempt(smoke.command, smoke.expectStdout);
+  } finally {
+    const cleanup = await attempt(smoke.cleanup);
+    readiness.observed.push({
+      kind: "smoke",
+      feature: smoke.feature,
+      observation,
+      cleanup,
+      passed: !!observation?.passed && cleanup.passed,
+    });
+  }
 }

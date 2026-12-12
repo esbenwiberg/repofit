@@ -1,35 +1,54 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
-import { LATENCY_BANDS } from "./_shared/latency-bands.js";
+import { LATENCY_BANDS, timing } from "./_shared/latency-bands.js";
 
 export default defineProbe({
   id: "latency.build",
-  version: "2.0.0",
+  version: "2.1.0",
   dimensions: [{ id: "latency", weight: 1 }],
   tier: "executed",
   evidence: ["toolchain", "commands"],
 
-  rationale: `
-    Build wall-clock gates how often an agent can verify integration
-    locally. Runs the build command for the primary stack with one
-    warmup. Bands match the test-suite probe: <10s great, >300s
-    actively painful.
-  `,
+  rationale:
+    "Measure one successful build command after a warm-up attempt in this checkout. Startup, machine load and cache state can change the result. Inspect both attempts and repeat before drawing conclusions.",
 
   remediation:
-    "Make the build fast enough that the agent runs it after every change. Incremental builds, fast bundlers (esbuild/swc), parallel package builds in a monorepo. Aim for under 30 seconds on a clean machine; over 5 minutes is a productivity tax that compounds every cycle.",
+    "Compare repeated builds on the same machine and record cache state. Profile slow targets, try incremental builds and verify the resulting artifacts against a clean build.",
 
   async detect(ev) {
     const cmd = ev.toolchain.commands.build;
-    if (!cmd) return { kind: "na", reason: "no build command for the primary stack" };
-    const run = await ev.commands.run({ argv: cmd.argv, warmup: 1, timeoutMs: 600_000 });
-    if (run.timedOut) return { kind: "na", reason: "build command timed out" };
-    if (run.exitCode !== 0) return { kind: "na", reason: `build exited ${run.exitCode}` };
-    return { kind: "magnitude", value: run.durationMs, unit: "ms" };
+    if (!cmd)
+      return {
+        kind: "na",
+        reason: ev.toolchain.commandNotes?.build ?? "no build command for the primary stack",
+      };
+    return timing(ev, "build", cmd.argv, 600000);
   },
 
   score: { kind: "magnitude", direction: "negative", bands: LATENCY_BANDS },
 
   fixtures: [
+    {
+      name: "unavailable-checker",
+      evidence: {
+        toolchain: { commands: { build: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: null, timedOut: false }],
+      },
+      expect: {
+        reading: {
+          kind: "error",
+          error: "build command could not start or ended without an exit code",
+        },
+        score: null,
+      },
+    },
+    {
+      name: "slow-checker",
+      evidence: {
+        toolchain: { commands: { build: { source: "explicit", argv: ["checker"] } } },
+        commands: [{ argv: ["checker"], exitCode: 0, durationMs: 180000 }],
+      },
+      expect: { reading: { kind: "magnitude", value: 180000, unit: "ms" }, score: 20 },
+    },
     {
       name: "no-build-command",
       evidence: { toolchain: { primary: null } },

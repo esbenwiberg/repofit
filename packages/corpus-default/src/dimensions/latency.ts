@@ -5,4 +5,5 @@ export default defineDimension({
   name: "Latency",
   description: "How long does a verification cycle take?",
   gating: false,
+  requiresTier: "executed",
 });

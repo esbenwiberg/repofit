@@ -1,22 +1,16 @@
 import type { InventoryItem } from "@esbenwiberg/repofit/sdk";
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 import { agentFixture } from "./_shared/agent-evidence-fixture.js";
-import {
-  basename,
-  canonicalRoot,
-  dirname,
-  isPointer,
-  stripFrontmatter,
-} from "./_shared/agent-tree.js";
+import { canonicalRoot, isPointer, stripFrontmatter } from "./_shared/agent-tree.js";
+import { basename, dirname } from "./_shared/repo-path.js";
 
-const STUB_BYTES = 200;
 const MANUAL_BYTES = 24 * 1024;
 const CHAIN_BYTES = 32 * 1024;
 const RESTATED_LINES = 3;
 const RESTATED_MIN_CHARS = 40;
 
 /** Scoped guides proper; per-topic rule collections are small by design and not judged here. */
-const NESTED_BASENAMES = new Set(["AGENTS.md", "CLAUDE.md", "GEMINI.md"]);
+const NESTED_BASENAMES = new Set(["AGENTS.override.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"]);
 const URL_ONLY_RE = /^https?:\/\/\S+$/;
 const INCLUDE_RE = /^@\S/;
 
@@ -40,7 +34,7 @@ function comparableLines(text: string): Set<string> {
 
 export default defineProbe({
   id: "agent.nested-guidance-lean",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [
     { id: "context", weight: 1 },
     { id: "cost", weight: 0.3 },
@@ -60,16 +54,20 @@ export default defineProbe({
   `,
 
   remediation:
-    "Delete stubs or give them the directory's own conventions. Move manuals into `docs/` and leave a pointer. Remove lines that restate the root; the root is already loaded. Keep root plus every ancestor guide under 32 KiB.",
+    "Delete stubs or give them the directory's own conventions. Move manuals into `docs/` and leave a pointer. Remove lines that restate the root; the root is already loaded. For Codex, check selected AGENTS files along the path against the configured project budget (32 KiB by default).",
 
   async detect(ev) {
     const nested = ev.agent_config.instructionFiles.filter(
-      (f) => f.depth > 0 && !f.link && NESTED_BASENAMES.has(basename(f.path)),
+      (f) =>
+        f.depth > 0 &&
+        !f.path.startsWith(".claude/") &&
+        !f.link &&
+        NESTED_BASENAMES.has(basename(f.path)),
     );
     if (nested.length === 0) return { kind: "na", reason: "no nested instruction files" };
     const root = await canonicalRoot(ev.agent_config, ev.files);
     const rootLines = root ? comparableLines(root.text) : new Set<string>();
-    const rootBytes = root?.file.bytes ?? 0;
+
     const byPath = new Map(ev.agent_config.instructionFiles.map((f) => [f.path, f]));
     const items: InventoryItem[] = [];
 
@@ -80,7 +78,7 @@ export default defineProbe({
       const reasons: string[] = [];
       const lines = substantiveLines(text);
       const contentBytes = Buffer.byteLength(lines.join("\n"), "utf8");
-      if (contentBytes < STUB_BYTES) {
+      if (!lines.some((line) => !/^(?:#|see (?:the )?docs\.?$|\[[^\]]+\]\([^)]+\)$)/i.test(line))) {
         reasons.push(`stub: ${contentBytes} bytes of content`);
       }
       if (file.bytes > MANUAL_BYTES) {
@@ -91,15 +89,19 @@ export default defineProbe({
         for (const line of comparableLines(text)) if (rootLines.has(line)) restated++;
         if (restated >= RESTATED_LINES) reasons.push(`restates ${restated} root lines`);
       }
-      let chain = rootBytes + file.bytes;
-      for (let dir = dirname(file.path); dir !== ""; dir = dirname(dir)) {
-        if (dir === dirname(file.path)) continue;
-        for (const name of NESTED_BASENAMES) {
-          const ancestor = byPath.get(`${dir}/${name}`);
-          if (ancestor && !ancestor.link) chain += ancestor.bytes;
+      if (basename(file.path).startsWith("AGENTS.")) {
+        let chain = 0;
+        for (let dir = dirname(file.path); ; dir = dirname(dir)) {
+          const prefix = dir ? `${dir}/` : "";
+          const override = byPath.get(`${prefix}AGENTS.override.md`);
+          const selected =
+            override?.bytes && !override.blank ? override : byPath.get(`${prefix}AGENTS.md`);
+          if (dir === dirname(file.path) && selected !== file) break;
+          chain += selected?.bytes ?? 0;
+          if (!dir) break;
         }
+        if (chain > CHAIN_BYTES) reasons.push(`chain: ${chain} bytes loaded with the root`);
       }
-      if (chain > CHAIN_BYTES) reasons.push(`chain: ${chain} bytes loaded with the root`);
       if (reasons.length > 0) {
         items.push({
           location: { path: file.path },
@@ -119,6 +121,13 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "precise-short-guide-with-unrelated-client",
+      evidence: agentFixture({
+        files: { "CLAUDE.md": "x".repeat(40000), "src/AGENTS.md": "Run yarn lint." },
+      }),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
     {
       name: "root-only",
       evidence: agentFixture({ files: { "AGENTS.md": "# root\n" } }),

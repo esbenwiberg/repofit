@@ -1,21 +1,18 @@
 import type { AnalysisEvidence } from "../evidence/structural/types.js";
 
-export type Location = {
-  path: string;
-  range?: { startLine: number; endLine?: number };
-};
+import type {
+  CommandExecution,
+  CommandRun,
+  InventoryItem,
+  JudgeEvidence,
+  Location,
+  Severity,
+} from "./observations.js";
 
-export type Severity = "info" | "warn" | "error";
-
-export type InventoryItem = {
-  location: Location;
-  severity: Severity;
-  message: string;
-  relatedLocations?: Location[];
-};
+export * from "./observations.js";
 
 export type Reading =
-  | { kind: "predicate"; value: boolean }
+  | { kind: "predicate"; value: boolean; detail?: string }
   | { kind: "count"; value: number; samples?: Location[] }
   | { kind: "magnitude"; value: number; unit: string }
   | { kind: "inventory"; items: InventoryItem[] }
@@ -75,6 +72,8 @@ export type Probe = {
    * `--include`), or when selected with `--probe`; its tier gates it as well.
    */
   optIn?: boolean;
+  /** Optional convention. In the core profile it is advisory until explicitly weighted. */
+  policy?: boolean;
 };
 
 export type DimensionOverride = { probeId: string; weight: number };
@@ -85,6 +84,8 @@ export type DimensionRecipe = {
   description: string;
   gating: boolean;
   overrides?: DimensionOverride[];
+  /** Leave a proxy-only dimension unmeasured until this tier has scored evidence. */
+  requiresTier?: Tier;
 };
 
 export type FilesEvidence = {
@@ -110,6 +111,8 @@ export type LinkInfo = {
 
 /** An instruction file at any depth: AGENTS.md, CLAUDE.md, rule files, copilot instructions. */
 export type InstructionFile = {
+  /** Content is whitespace only. */
+  blank?: boolean;
   path: string;
   /** Number of directory segments above the file; a root file has depth 0. */
   depth: number;
@@ -256,7 +259,7 @@ export type ToolchainPhase = "build" | "test" | "lint" | "typecheck" | "format";
 export type ToolchainCommand = {
   /**
    * Where the command came from. `"explicit"` means a user override in
-   * `repofit.config.json#commands.<phase>`. Otherwise the detected stack
+   * `repofit.config.json#toolchain.commands.<phase>`. Otherwise the detected stack
    * whose default was used.
    */
   source: ToolchainStack | "explicit";
@@ -273,7 +276,11 @@ export type ToolchainEvidence = {
    * Resolved command per phase. `null` when no sensible default exists for the
    * primary stack and no override is configured (probes should treat as n/a).
    */
-  commands: Record<ToolchainPhase, ToolchainCommand | null>;
+  commands: Record<ToolchainPhase, ToolchainCommand | null> & {
+    secrets?: ToolchainCommand | null;
+  };
+  /** Reasons a default command was skipped or requires review. */
+  commandNotes?: Partial<Record<ToolchainPhase | "secrets", string>>;
 };
 
 export type GitignoreEvidence = {
@@ -296,6 +303,8 @@ export type SizeStatsFile = {
 };
 
 export type SizeStatsEvidence = {
+  /** Complete index names, including entries outside the size sampling budget. */
+  trackedPaths?: readonly string[];
   files: SizeStatsFile[];
   /** Raw totals including generated files. */
   totalBytes: number;
@@ -348,24 +357,6 @@ export type CommandSpec = {
   env?: Record<string, string>;
 };
 
-export type CommandRun = {
-  exitCode: number | null;
-  durationMs: number;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-};
-
-export type CommandExecution = CommandRun & {
-  sequence: number;
-  argv: string[];
-  cwd: string;
-  role: "warmup" | "measured";
-  /** First observed argv/cwd/environment combination in this scan, not a clean cold run. */
-  firstObserved: boolean;
-  diagnosticsTruncated: boolean;
-};
-
 export type CommandsEvidence = {
   run(spec: CommandSpec): Promise<CommandRun>;
   /** Snapshot of directly observed attempts; optional for third-party fixture compatibility. */
@@ -373,52 +364,18 @@ export type CommandsEvidence = {
 };
 
 export type BranchProtectionResult =
-  | { kind: "protected" }
-  | { kind: "unprotected" }
+  | { kind: "protected"; detail?: string }
+  | { kind: "unprotected"; detail?: string }
   | { kind: "unavailable"; reason: string };
 
 export type GithubApiEvidence = {
   branchProtection(branch?: string): Promise<BranchProtectionResult>;
 };
 
-export const JUDGE_BANDS = [0, 20, 50, 80, 100] as const;
-export type JudgeBand = (typeof JUDGE_BANDS)[number];
-
-export type JudgeRubricCriterion = {
-  id: string;
-  description: string;
-};
-
-export type JudgeRubric = {
-  task: string;
-  criteria: readonly JudgeRubricCriterion[];
-};
-
-export type JudgeRequest = {
-  probeId: string;
-  probeVersion: string;
-  input: string;
-  rubric: JudgeRubric;
-  model?: string;
-  /** Optional bounded locations for structured advisory findings. */
-  relatedLocations?: Location[];
-};
-
-export type JudgeResult = {
-  score: JudgeBand;
-  perCriterion: Record<string, JudgeBand>;
-  rationale: string;
-  model: string;
-  fromCache: boolean;
-  findings?: (InventoryItem & { relatedLocations: Location[] })[];
-};
-
-export type JudgeEvidence = {
-  defaultModel: string;
-  score(req: JudgeRequest): Promise<JudgeResult>;
-};
-
 export type EvidenceMap = {
+  timingSamples?: number;
+  /** Optional per-probe sampling details, independent of the reading and score. */
+  coverage?(description: string): void;
   /** Lazy opt-in analysis; ordinary checks do not enumerate or parse source for it. */
   repo_analysis?: AnalysisEvidence;
   files: FilesEvidence;
@@ -444,8 +401,8 @@ export type JudgeOptions = {
 };
 
 export type ToolchainContext = {
-  /** Per-phase argv overrides from `repofit.config.json#commands`. */
-  commands?: Partial<Record<ToolchainPhase, string[]>>;
+  /** Per-phase argv overrides from `repofit.config.json#toolchain.commands`. */
+  commands?: Partial<Record<ToolchainPhase | "secrets", string[]>>;
   /** Override the auto-detected primary stack. */
   primaryStack?: ToolchainStack;
 };
@@ -478,6 +435,10 @@ export type FixPlan = {
 };
 
 export type FixContext = {
+  evidence?: Pick<
+    EvidenceMap,
+    "files" | "toolchain" | "node_package" | "agent_config" | "size_stats"
+  >;
   cwd: string;
   probe: Probe;
   reading: Reading;
@@ -503,6 +464,7 @@ export type StaticFixer = {
 };
 
 export type LlmFixer = {
+  preview?(ctx: FixContext): string[];
   probeId: string;
   mode: "llm";
   describe: string;

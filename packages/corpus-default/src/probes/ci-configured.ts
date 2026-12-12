@@ -1,23 +1,10 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
 
-const CI_PATTERNS: { name: string; pattern: RegExp }[] = [
-  { name: "GitHub Actions", pattern: /^\.github\/workflows\/[^/]+\.ya?ml$/i },
-  { name: "GitLab CI", pattern: /^\.gitlab-ci\.ya?ml$/i },
-  { name: "CircleCI", pattern: /^\.circleci\/config\.ya?ml$/i },
-  { name: "Azure Pipelines", pattern: /^(?:\.?)azure-pipelines(?:\.[^/]+)?\.ya?ml$/i },
-  { name: "Azure Pipelines", pattern: /^\.azure-pipelines\/[^/]+\.ya?ml$/i },
-  { name: "Bitbucket Pipelines", pattern: /^bitbucket-pipelines\.ya?ml$/i },
-  { name: "Jenkins", pattern: /^Jenkinsfile$/ },
-  { name: "Travis CI", pattern: /^\.travis\.ya?ml$/i },
-  { name: "Buildkite", pattern: /^\.buildkite\/pipeline\.ya?ml$/i },
-  { name: "Drone", pattern: /^\.drone\.ya?ml$/i },
-  { name: "AppVeyor", pattern: /^\.?appveyor\.ya?ml$/i },
-  { name: "Woodpecker", pattern: /^\.woodpecker\.ya?ml$/i },
-];
+import { ciProvider } from "./_shared/ci-provider.js";
 
 export default defineProbe({
   id: "ci.configured",
-  version: "1.0.0",
+  version: "1.1.0",
   dimensions: [{ id: "feedback", weight: 1 }],
   tier: "static",
   evidence: ["size_stats"],
@@ -33,11 +20,13 @@ export default defineProbe({
   `,
 
   remediation:
-    "Add a CI workflow that runs your test, lint, and build steps on every push. GitHub: `.github/workflows/ci.yml`. GitLab: `.gitlab-ci.yml`. Azure DevOps: `azure-pipelines.yml`. CircleCI: `.circleci/config.yml`. The shape doesn't matter as much as the gate — green-on-main means an agent can trust the tree.",
+    "Configure checks for pull requests and the default branch with your CI provider. Confirm the applicable build, lint and test commands actually run and propagate failures. A configuration path only establishes presence.",
 
   async detect(ev) {
+    if (ev.size_stats.source === "none")
+      return { kind: "na", reason: "file inventory unavailable" };
     for (const f of ev.size_stats.files) {
-      if (CI_PATTERNS.some(({ pattern }) => pattern.test(f.path))) {
+      if (ciProvider(f.path)) {
         return { kind: "predicate", value: true };
       }
     }
@@ -47,6 +36,11 @@ export default defineProbe({
   score: { kind: "predicate", direction: "positive" },
 
   fixtures: [
+    {
+      name: "no-inventory",
+      evidence: { size_stats: { source: "none", files: [] } },
+      expect: { reading: { kind: "na", reason: "file inventory unavailable" }, score: null },
+    },
     {
       name: "no-ci",
       evidence: {

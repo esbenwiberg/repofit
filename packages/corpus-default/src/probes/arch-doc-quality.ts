@@ -1,6 +1,7 @@
 import { defineProbe } from "@esbenwiberg/repofit/sdk";
+import { architectureRoutes } from "./_shared/architecture.js";
 
-const PROBE_VERSION = "1.0.0";
+const PROBE_VERSION = "1.1.0";
 const MAX_FILES = 5;
 const MAX_CHARS_PER_FILE = 4_000;
 const MAX_INPUT_CHARS = 20_000;
@@ -46,10 +47,10 @@ export default defineProbe({
   `,
 
   remediation:
-    "Flesh out your architecture doc: name the major components and their responsibilities, describe how they communicate, and state the invariants an agent must not break (allowed dependency directions, public-vs-internal boundaries). Then update it whenever the shape changes — a stale architecture doc misleads worse than no doc.",
+    "Review the full pages and any omitted routes first. Confirm the cited gap with an owner. Document a concrete change path, allowed dependencies and an invariant, then link it from the project index.",
 
   async detect(ev) {
-    const candidates: string[] = [];
+    const candidates = await architectureRoutes(ev.files);
     for (const p of SINGLE_FILES) {
       if (ev.files.has(p)) candidates.push(p);
     }
@@ -62,14 +63,18 @@ export default defineProbe({
       return { kind: "na", reason: "no architecture document found" };
     }
 
-    const unique = [...new Set(candidates)].sort();
+    const priority = (p: string) =>
+      /\b(architecture|invariants?|boundaries|overview|readme|index)\.md$/i.test(p) ? 0 : 1;
+    const unique = [...new Set(candidates)].sort((a, b) => priority(a) - priority(b));
     const sampled: { path: string; text: string }[] = [];
     let totalChars = 0;
+    const clipped: string[] = [];
     for (const p of unique) {
       if (sampled.length >= MAX_FILES) break;
       const text = await ev.files.readText(p);
       if (!text) continue;
       const slice = text.slice(0, MAX_CHARS_PER_FILE);
+      if (slice.length < text.length) clipped.push(p);
       sampled.push({ path: p, text: slice });
       totalChars += slice.length;
       if (totalChars >= MAX_INPUT_CHARS) break;
@@ -79,7 +84,16 @@ export default defineProbe({
       return { kind: "na", reason: "architecture documents found but unreadable" };
     }
 
-    const input = sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n");
+    const omitted = unique.filter((p) => !sampled.some((s) => s.path === p));
+    ev.coverage?.(
+      `Architecture sample ${sampled.length}/${unique.length} — ${sampled.map((s) => s.path).join(", ")}. Clipped ${clipped.join(", ") || "none"}. Omitted ${omitted.slice(0, 20).join(", ") || "none"}.`,
+    );
+    const input = `Excerpts only. Cite paths. Do not infer missing coverage or staleness from omitted text. Repository paths for comparison: ${ev.size_stats.files
+      .filter((f) => !f.generated)
+      .slice(0, 60)
+      .map((f) => f.path)
+      .join(", ")
+      .slice(0, 1800)}\n${sampled.map((s) => `# ${s.path}\n\n${s.text}`).join("\n\n---\n\n")}`;
     const result = await ev.judge.score({
       probeId: "arch.doc-quality",
       probeVersion: PROBE_VERSION,
@@ -99,6 +113,28 @@ export default defineProbe({
   score: { kind: "judge" },
 
   fixtures: [
+    {
+      name: "incomplete",
+      evidence: {
+        files: { "ARCHITECTURE.md": "TBD" },
+        judge: {
+          score: 0,
+          perCriterion: { "shape-described": 0, "rules-and-invariants": 0, current: 0 },
+          rationale: "No content",
+          model: "fixture",
+        },
+      },
+      expect: {
+        reading: {
+          kind: "judge",
+          score: 0,
+          perCriterion: { "shape-described": 0, "rules-and-invariants": 0, current: 0 },
+          rationale: "No content",
+          model: "fixture",
+        },
+        score: 0,
+      },
+    },
     {
       name: "no-doc",
       evidence: {
