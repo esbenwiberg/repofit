@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
 
 const cli = resolve(import.meta.dirname, "../dist/cli/index.js");
@@ -124,3 +125,60 @@ test("explicit three measurements score the median and retain the discarded warm
     await rm(cwd, { recursive: true, force: true });
   }
 }, 25000);
+
+test("gate.exclude skips detection even when the tier is requested", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "repofit-exclude-"));
+  try {
+    const corpus = join(cwd, "fixture.mjs");
+    await writeFile(
+      corpus,
+      `
+      import { writeFileSync } from "node:fs";
+      export const meta = { version: "1.0.0" };
+      export const dimensions = [{ id: "context", weight: 1 }];
+      export const probes = ["derived", "reasoned", "static"].map(tier => ({
+        id: "fixture." + tier, tier, version: "1.0.0", dimensions: [{ id: "context", weight: 1 }],
+        score: { kind: "predicate", direction: "positive" }, evidence: [],
+        async detect() {
+          writeFileSync(tier, "ran");
+          return { kind: "predicate", value: true };
+        }
+      }));
+    `,
+    );
+    const configure = (exclude: string[]) =>
+      writeFile(
+        join(cwd, "repofit.config.json"),
+        JSON.stringify({
+          version: 1,
+          gate: { mode: "advisory", exclude },
+          corpus: [{ package: pathToFileURL(corpus).href, version: "1.0.0" }],
+        }),
+      );
+    const invoke = (...args: string[]) =>
+      spawnSync(process.execPath, [cli, "check", "--json", "--include", "reasoned", ...args], {
+        cwd,
+        encoding: "utf8",
+        timeout: 20000,
+      });
+    const exclude = ["fixture.derived", "fixture.reasoned"];
+    await configure(exclude);
+    const result = invoke();
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.probes.map((p: { id: string }) => p.id)).toEqual(["fixture.static"]);
+    expect(report.notices.join(" ")).toContain("fixture.reasoned");
+    expect(await readFile(join(cwd, "static"), "utf8")).toBe("ran");
+    const direct = invoke("--probe", "fixture.derived");
+    expect(direct.status).toBe(2);
+    expect(direct.stderr).toContain("gate.exclude");
+    await configure([...exclude, "fixture.static"]);
+    const empty = invoke();
+    expect(empty.status).not.toBe(0);
+    expect(empty.stderr).toContain("No probes selected");
+    for (const file of ["derived", "reasoned"])
+      await expect(readFile(join(cwd, file))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(cwd, { force: true, recursive: true });
+  }
+}, 45000);

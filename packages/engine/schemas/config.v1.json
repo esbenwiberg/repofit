@@ -53,6 +53,14 @@
           "type": "number",
           "description": "Used by gate.mode=absolute as a fallback for dimensions without their own threshold."
         },
+        "exclude": {
+          "type": "array",
+          "description": "Exact probe ids to skip in check runs, including optional tiers.",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$"
+          }
+        },
         "include": {
           "type": "array",
           "description": "Opt-in probe tiers (executed, reasoned) and opt-in probe ids (for example agent.skill-evals-present) to run in addition to the defaults (static, derived, historical).",

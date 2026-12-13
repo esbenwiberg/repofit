@@ -129,6 +129,13 @@ Array, because a project may layer multiple corpus packages (default + .NET-spec
 
 **`include`** — which probe tiers to run, plus any opt-in probes by id. Defaults to all non-opt-in tiers (`static`, `derived`, `historical`). To enable executed: add `"executed"`. To enable reasoned: add `"reasoned"`. A probe that declares `optIn: true` (for example `agent.skill-evals-present`) runs only when its id is listed here or passed on the command line, and only when its tier is also included; `--probe <id>` counts as opting in.
 
+**`exclude`** takes exact probe ids. For example, `"exclude": ["specs.present"]`
+under `gate` skips that detector during `repofit check`, including when accepting a
+baseline. Exclusions take precedence over `--include` and appear in report notices.
+Selecting an excluded id with `check --probe` returns an error. Use `explain <id> --run`
+for a deliberate diagnostic. To run a probe but remove its weight in just one
+dimension, set `disabled` in that dimension instead.
+
 CI typically uses the project default. Local exploration: `repofit check --include executed`.
 
 **Status: agreed.**

@@ -34,6 +34,8 @@ export type GateConfig = {
   absoluteThreshold?: number;
   /** Opt-in tiers (`executed`, `reasoned`) and opt-in probe ids to run beyond the defaults. */
   include?: string[];
+  /** Exact probe ids omitted from check runs, including optional tiers. */
+  exclude?: string[];
 };
 
 export type CommandsOverride = Partial<Record<ToolchainPhase | "secrets", string[]>>;
@@ -152,6 +154,14 @@ function validateGate(raw: unknown, path: string): GateConfig {
       }
     }
     gate.include = raw.include as string[];
+  }
+  if (raw.exclude !== undefined) {
+    if (!Array.isArray(raw.exclude)) throw configError(`${path}/exclude`, "must be an array");
+    gate.exclude = raw.exclude.map((id, i) => {
+      if (typeof id !== "string" || !id.includes(".") || !PROBE_ID_RE.test(id))
+        throw configError(`${path}/exclude/${i}`, "expected a probe id such as specs.present");
+      return id;
+    });
   }
   return gate;
 }
