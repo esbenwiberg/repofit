@@ -19,8 +19,46 @@ function exits(statement: t.Statement, catchesThrows: boolean): boolean {
   );
 }
 
+// Only direct identity initializers. Keep transformations, assertion arguments
+// and other calls on the same line visible.
+function fixtureIdentity(call: t.CallExpression, parents: t.TraversalAncestors): boolean {
+  if (
+    call.arguments.length ||
+    !(
+      t.isIdentifier(call.callee, { name: "randomUUID" }) ||
+      t.matchesPattern(call.callee, "crypto.randomUUID")
+    )
+  )
+    return false;
+  const parent = parents.at(-1)?.node;
+  let key: t.Node | undefined;
+  if (t.isVariableDeclarator(parent) && parent.init === call) key = parent.id;
+  if (t.isAssignmentPattern(parent) && parent.right === call) key = parent.left;
+  if (t.isObjectProperty(parent) && !parent.computed && parent.value === call) {
+    for (let i = parents.length - 3; i >= 0; i--) {
+      const owner = parents[i]?.node;
+      if (t.isStatement(owner) || t.isFunction(owner)) break;
+      if (
+        t.isCallExpression(owner) &&
+        (t.isIdentifier(owner.callee, { name: "expect" }) ||
+          t.isIdentifier(owner.callee, { name: "assert" }) ||
+          (t.isMemberExpression(owner.callee) &&
+            (t.isIdentifier(owner.callee.object, { name: "assert" }) ||
+              (t.isIdentifier(owner.callee.property) &&
+                /^to[A-Z]/.test(owner.callee.property.name)))))
+      )
+        return false;
+    }
+    key = parent.key;
+  }
+  return (
+    t.isIdentifier(key) &&
+    /^(?:id|ID|nonce|uuid|[a-zA-Z_$][\w$]*(?:Id|ID|Nonce|Uuid|UUID|_id))$/.test(key.name)
+  );
+}
+
 // Require both a finite retry budget and a separate condition for stopping early.
-function pollingDelay(loop: Poll, mask: (node: t.Node) => void) {
+function pollingDelay(loop: Poll, container: t.Node | undefined, mask: (node: t.Node) => void) {
   const body = t.isBlockStatement(loop.body) ? loop.body.body : [loop.body];
   const last = body.at(-1);
   if (!t.isExpressionStatement(last) || !t.isAwaitExpression(last.expression)) return;
@@ -64,6 +102,24 @@ function pollingDelay(loop: Poll, mask: (node: t.Node) => void) {
       if (t.isCallExpression(time) && t.matchesPattern(time.callee, "Date.now")) {
         bounded = true;
         clocks.push(time.callee);
+        if (
+          time === test.left &&
+          t.isIdentifier(test.right) &&
+          (t.isBlockStatement(container) || t.isProgram(container))
+        ) {
+          const previous = container.body[container.body.indexOf(loop) - 1];
+          if (t.isVariableDeclaration(previous, { kind: "const" })) {
+            for (const { id, init } of previous.declarations) {
+              if (
+                t.isIdentifier(id, { name: test.right.name }) &&
+                t.isBinaryExpression(init, { operator: "+" }) &&
+                t.isCallExpression(init.left) &&
+                t.matchesPattern(init.left.callee, "Date.now")
+              )
+                clocks.push(init.left.callee);
+            }
+          }
+        }
         return;
       }
     }
@@ -108,6 +164,14 @@ function processDeadline(node: t.CallExpression): boolean {
   if (!t.isCallExpression(action)) return false;
   const { callee, arguments: args } = action;
   if (
+    (t.isIdentifier(callee, { name: "abort" }) ||
+      t.matchesPattern(callee, "process.stdin.destroy")) &&
+    args.length === 1 &&
+    t.isNewExpression(args[0]) &&
+    t.isIdentifier(args[0].callee, { name: "Error" })
+  )
+    return true;
+  if (
     t.isMemberExpression(callee) &&
     !callee.computed &&
     t.isIdentifier(callee.property, { name: "kill" })
@@ -127,7 +191,7 @@ function processDeadline(node: t.CallExpression): boolean {
 export function maskControlledTiming(path: string, source: string, code: string): string {
   if (
     !/\.[cm]?[jt]sx?$/i.test(path) ||
-    !/\b(?:setTimeout|waitForTimeout|useFakeTimers)\b/.test(code)
+    !/\b(?:setTimeout|waitForTimeout|useFakeTimers|randomUUID)\b/.test(code)
   )
     return code;
   const chars = code.split("");
@@ -161,9 +225,10 @@ export function maskControlledTiming(path: string, source: string, code: string)
         )
           mask(node.callee);
         if (t.isForStatement(node) || t.isWhileStatement(node) || t.isDoWhileStatement(node))
-          pollingDelay(node, mask);
+          pollingDelay(node, parents.at(-1)?.node, mask);
         if (!t.isCallExpression(node)) return;
         const callee = node.callee;
+        if (fixtureIdentity(node, parents)) mask(callee);
         if (
           t.isMemberExpression(callee) &&
           t.isIdentifier(callee.object) &&

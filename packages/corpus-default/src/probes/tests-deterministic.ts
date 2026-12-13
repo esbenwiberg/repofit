@@ -105,7 +105,7 @@ const FLAKE_PATTERNS: {
 
 export default defineProbe({
   id: "tests.deterministic",
-  version: "1.1.2",
+  version: "1.1.3",
   dimensions: [
     { id: "feedback", weight: 1 },
     { id: "latency", weight: 0.3 },
@@ -123,7 +123,8 @@ export default defineProbe({
     a reserved host (localhost, loopback, the .test/.example/.invalid TLDs)
     or through a fetch the file binds itself is a stub, not a network call.
     In JS and TS, process termination deadlines, fake timers and intervals inside bounded readiness
-    checks are excluded from fixed sleep warnings.
+    checks are excluded from fixed sleep warnings. Direct UUIDs assigned to fixture
+    identity fields and clocks setting those polling deadlines are also excluded.
   `,
 
   remediation:
@@ -171,6 +172,71 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "fixture-identities-keep-random-choices-visible",
+      evidence: {
+        files: {
+          "identity.test.ts": [
+            "const userId: string = crypto.randomUUID();",
+            "const fixture = { id: randomUUID(), requestID: randomUUID(), nonce: randomUUID() };",
+            "const make = (operationId = randomUUID()) => ({ operationId });",
+            "const item = { id: randomUUID(), outcome: Math.random() };",
+            "expect(crypto.randomUUID()).toMatchSnapshot();",
+            "const id = randomUUID().slice(0, 1);",
+            "const valid = randomUUID();",
+            "expect({id: randomUUID()}).toMatchSnapshot();",
+            "const otherId = rng.randomUUID();",
+          ].join("\n"),
+        },
+        size_stats: { files: [{ path: "identity.test.ts" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [4, 5, 6, 7, 8, 9].map((startLine) => ({
+            location: { path: "identity.test.ts", range: { startLine } },
+            severity: "warn" as const,
+            message: "uses randomness without an obvious seed",
+          })),
+        },
+        score: 0,
+      },
+    },
+    {
+      name: "only-polling-deadlines-hide-initial-clock",
+      evidence: {
+        files: {
+          "deadline.test.mjs": [
+            "const end = Date.now() + 5000;",
+            "while (Date.now() < end && !ready()) await page.waitForTimeout(100);",
+            "const deadline = Date.now() + 5000;",
+            "expect(result.time).toBeLessThan(deadline);",
+            "setTimeout(() => abort(new Error('deadline')), 2000);",
+            "setTimeout(() => process.stdin.destroy(new Error('timeout')), 1000);",
+            "setTimeout(() => abort(), 1000);",
+          ].join("\n"),
+        },
+        size_stats: { files: [{ path: "deadline.test.mjs" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "deadline.test.mjs", range: { startLine: 3 } },
+              severity: "warn",
+              message: "depends on wall-clock time",
+            },
+            {
+              location: { path: "deadline.test.mjs", range: { startLine: 7 } },
+              severity: "warn",
+              message: "uses fixed sleeps instead of waiting on a condition",
+            },
+          ],
+        },
+        score: 50,
+      },
+    },
     {
       name: "process-deadlines-are-not-sleeps",
       evidence: {
