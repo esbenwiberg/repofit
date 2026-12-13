@@ -1,6 +1,7 @@
 import type { InventoryItem, Severity } from "@esbenwiberg/repofit/sdk";
 import { defineProbe, testCode } from "@esbenwiberg/repofit/sdk";
 
+import { maskControlledTiming } from "./_shared/controlled-timing.js";
 import { discoverTests } from "./_shared/test-discovery.js";
 
 const WALL_CLOCK_TIME = [
@@ -104,7 +105,7 @@ const FLAKE_PATTERNS: {
 
 export default defineProbe({
   id: "tests.deterministic",
-  version: "1.1.0",
+  version: "1.1.1",
   dimensions: [
     { id: "feedback", weight: 1 },
     { id: "latency", weight: 0.3 },
@@ -121,6 +122,8 @@ export default defineProbe({
     reads should be injected, frozen, or otherwise made explicit. A fetch of
     a reserved host (localhost, loopback, the .test/.example/.invalid TLDs)
     or through a fetch the file binds itself is a stub, not a network call.
+    In JS and TS, explicit fake timers and intervals inside bounded readiness
+    checks are excluded from fixed sleep warnings.
   `,
 
   remediation:
@@ -139,7 +142,7 @@ export default defineProbe({
       const text = await ev.files.readText(path);
       if (text === undefined) continue;
       read++;
-      const code = testCode(path, text);
+      const code = maskControlledTiming(path, text, testCode(path, text));
       const localFetch = bindsFetchLocally(code);
       const lines = code.split(/\n/);
       for (let i = 0; i < lines.length; i += 1) {
@@ -168,6 +171,70 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "fake-clock-and-bounded-polling",
+      evidence: {
+        files: {
+          "clock.test.ts": [
+            'it("advances a timer", async () => {',
+            "  vi.useFakeTimers();",
+            "  vi.setSystemTime(0); expect(Date.now()).toBe(0);",
+            "  const delay = () => new Promise(resolve => setTimeout(resolve, 12000));",
+            "  const pending = delay();",
+            "  await vi.advanceTimersByTimeAsync(12000);",
+            "  await pending;",
+            "  vi.useRealTimers();",
+            "});",
+            "async function untilReady() {",
+            "  for (let i = 0; ; i++) {",
+            "    assert.ok(i < 80);",
+            "    try { if (await ready()) break; } catch { /* retry */ }",
+            "    await new Promise(resolve => setTimeout(resolve, 150));",
+            "  }",
+            "  for (let i = 0; i < 10; i++) {",
+            "    if (await ready()) return;",
+            "    await page.waitForTimeout(500);",
+            "  }",
+            "  for (let i = 0; !ready(); i++) {",
+            "    if (i === 10) throw Error();",
+            "    await new Promise(resolve => setTimeout(resolve, 150));",
+            "  }",
+            "  while (!ready() && Date.now() < deadline) await page.waitForTimeout(200);",
+            "}",
+          ].join("\n"),
+        },
+        size_stats: { files: [{ path: "clock.test.ts" }] },
+      },
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "clock-restoration-and-real-delays",
+      evidence: {
+        files: {
+          "clock.test.ts": [
+            'it("fake", () => { jest.useFakeTimers(); setTimeout(done, 500); });',
+            'it("real", () => setTimeout(done, 500));',
+            "jest.useFakeTimers(); jest.useRealTimers(); setTimeout(done, 500);",
+            "it('browser', async () => { vi.useFakeTimers(); await page.waitForTimeout(500); });",
+            "for (let i = 0; i < 4; i++) await page.waitForTimeout(250);",
+            "while (!ready()) await page.waitForTimeout(250);",
+            "for (let i = 0; i < 4; i++) { if (ready()) break; await page.waitForTimeout(250); } await page.waitForTimeout(1000);",
+          ].join("\n"),
+        },
+        size_stats: { files: [{ path: "clock.test.ts" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [2, 3, 4, 5, 6, 7].map((startLine) => ({
+            location: { path: "clock.test.ts", range: { startLine } },
+            severity: "warn" as const,
+            message: "uses fixed sleeps instead of waiting on a condition",
+          })),
+        },
+        score: 0,
+      },
+    },
     {
       name: "quoted-and-live-clock",
       evidence: {

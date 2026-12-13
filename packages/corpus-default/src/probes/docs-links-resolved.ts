@@ -11,8 +11,7 @@ const DOC_SOURCES: RegExp[] = [
   /^\.claude\/CLAUDE\.md$/,
   /^GEMINI\.md$/,
   /^CONTRIBUTING\.md$/i,
-  /^docs\//i,
-  /^specs\//i,
+  /^(?:docs|specs)\/.*\.(?:md|mdx|markdown|mdown|mkd|mkdn)$/i,
 ];
 
 const MD_LINK_RE = /(!?)\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
@@ -33,7 +32,7 @@ function isDocSource(p: string): boolean {
 
 export default defineProbe({
   id: "docs.links-resolved",
-  version: "1.1.0",
+  version: "1.1.1",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["files", "size_stats"],
@@ -42,7 +41,7 @@ export default defineProbe({
     Broken relative links in README.md, CLAUDE.md, AGENTS.md, or docs/
     teach agents (and humans) to mistrust the docs. They also waste
     context: an agent that follows a dead pointer reads nothing and is
-    no smarter than before. This probe scans the canonical doc sources
+    no smarter than before. This probe scans Markdown and MDX files
     for markdown links \`[text](path)\`, ignores external URLs and
     anchor-only fragments, and verifies each relative path resolves to
     a tracked file (or to a directory that contains files).
@@ -113,6 +112,34 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "assets-are-targets-only",
+      evidence: agentFixture({
+        files: {
+          "docs/guide.mdx": "![diagram](fig.png)",
+          "docs/fig.png": "\u0000[bytes](not-a-link)",
+          "specs/data.json": "[data](not-a-link)",
+        },
+      }),
+      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+    },
+    {
+      name: "missing-image-in-markdown",
+      evidence: agentFixture({ files: { "specs/guide.MARKDOWN": "![diagram](missing.png)" } }),
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "specs/guide.MARKDOWN", range: { startLine: 1 } },
+              severity: "warn",
+              message: "broken link → missing.png",
+            },
+          ],
+        },
+        score: 80,
+      },
+    },
     {
       name: "moved-doc",
       evidence: agentFixture({

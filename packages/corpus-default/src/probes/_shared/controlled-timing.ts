@@ -1,0 +1,166 @@
+import { parse } from "@babel/parser";
+import * as t from "@babel/types";
+
+type Poll = t.ForStatement | t.WhileStatement | t.DoWhileStatement;
+
+function terms(test: t.Expression): t.Expression[] {
+  return t.isLogicalExpression(test, { operator: "&&" })
+    ? [...terms(test.left), ...terms(test.right)]
+    : [test];
+}
+
+function exits(statement: t.Statement): boolean {
+  if (t.isBlockStatement(statement)) return statement.body.some(exits);
+  return (
+    t.isBreakStatement(statement) || t.isReturnStatement(statement) || t.isThrowStatement(statement)
+  );
+}
+
+// Require both a finite retry budget and a separate condition for stopping early.
+function pollingDelay(loop: Poll, mask: (node: t.Node) => void) {
+  const body = t.isBlockStatement(loop.body) ? loop.body.body : [loop.body];
+  const last = body.at(-1);
+  if (!t.isExpressionStatement(last) || !t.isAwaitExpression(last.expression)) return;
+  const wait = last.expression.argument;
+  let delay: t.Identifier | undefined;
+  if (
+    t.isCallExpression(wait) &&
+    t.isMemberExpression(wait.callee) &&
+    t.isIdentifier(wait.callee.property, { name: "waitForTimeout" })
+  ) {
+    delay = wait.callee.property;
+  } else if (t.isNewExpression(wait) && t.isIdentifier(wait.callee, { name: "Promise" })) {
+    const executor = wait.arguments[0];
+    if (
+      t.isArrowFunctionExpression(executor) &&
+      t.isCallExpression(executor.body) &&
+      t.isIdentifier(executor.body.callee, { name: "setTimeout" })
+    )
+      delay = executor.body.callee;
+  }
+  if (!delay) return;
+
+  const update = t.isForStatement(loop) ? loop.update : null;
+  const counter =
+    t.isUpdateExpression(update, { operator: "++" }) && t.isIdentifier(update.argument)
+      ? update.argument.name
+      : undefined;
+  let bounded = false;
+  let conditional = false;
+  const clocks: t.Node[] = [];
+  function inspect(test: t.Expression, stop: boolean) {
+    if (
+      t.isBinaryExpression(test) &&
+      (stop ? [">", ">=", "==="] : ["<", "<="]).includes(test.operator)
+    ) {
+      if (counter && t.isIdentifier(test.left, { name: counter })) {
+        bounded = true;
+        return;
+      }
+      const time = t.isBinaryExpression(test.left, { operator: "-" }) ? test.left.left : test.left;
+      if (t.isCallExpression(time) && t.matchesPattern(time.callee, "Date.now")) {
+        bounded = true;
+        clocks.push(time.callee);
+        return;
+      }
+    }
+    if (!t.isLiteral(test)) conditional = true;
+  }
+  if (loop.test) for (const test of terms(loop.test)) inspect(test, false);
+  function guards(statement: t.Statement) {
+    if (t.isIfStatement(statement) && exits(statement.consequent)) inspect(statement.test, true);
+    if (t.isTryStatement(statement)) for (const s of statement.block.body) guards(s);
+    if (
+      t.isExpressionStatement(statement) &&
+      t.isCallExpression(statement.expression) &&
+      t.matchesPattern(statement.expression.callee, "assert.ok")
+    ) {
+      const arg = statement.expression.arguments[0];
+      if (t.isExpression(arg)) for (const test of terms(arg)) inspect(test, false);
+    }
+  }
+  for (const statement of body) guards(statement);
+  if (bounded && conditional) {
+    mask(delay);
+    for (const clock of clocks) mask(clock);
+  }
+}
+
+/** Mask individual calls in the SDK's line-preserving text, never an entire line or file. */
+export function maskControlledTiming(path: string, source: string, code: string): string {
+  if (
+    !/\.[cm]?[jt]sx?$/i.test(path) ||
+    !/\b(?:setTimeout|waitForTimeout|useFakeTimers)\b/.test(code)
+  )
+    return code;
+  const chars = code.split("");
+  function mask(node: t.Node) {
+    if (node.start != null && node.end != null)
+      for (let i = node.start; i < node.end; i++) if (chars[i] !== "\n") chars[i] = " ";
+  }
+  try {
+    const ast = parse(source, {
+      sourceType: "unambiguous",
+      plugins: [
+        "decorators-legacy",
+        ...(/\.[cm]?ts$/i.test(path) ? [] : ["jsx" as const]),
+        "typescript",
+      ],
+    });
+    // Block-local setup also applies to nested callbacks, but not to a sibling test.
+    let clock = { timers: false, frozen: false };
+    const scopes: (typeof clock)[] = [];
+    t.traverse(ast, {
+      enter(node, parents) {
+        if (t.isBlockStatement(node)) {
+          scopes.push(clock);
+          clock = { ...clock };
+        }
+        if (
+          clock.frozen &&
+          t.isNewExpression(node) &&
+          t.isIdentifier(node.callee, { name: "Date" }) &&
+          node.arguments.length === 0
+        )
+          mask(node.callee);
+        if (t.isForStatement(node) || t.isWhileStatement(node) || t.isDoWhileStatement(node))
+          pollingDelay(node, mask);
+        if (!t.isCallExpression(node)) return;
+        const callee = node.callee;
+        if (
+          t.isMemberExpression(callee) &&
+          t.isIdentifier(callee.object) &&
+          ["vi", "jest"].includes(callee.object.name) &&
+          t.isIdentifier(callee.property) &&
+          t.isExpressionStatement(parents.at(-1)?.node) &&
+          (t.isBlockStatement(parents.at(-2)?.node) || t.isProgram(parents.at(-2)?.node))
+        ) {
+          if (
+            callee.property.name === "useFakeTimers" ||
+            callee.property.name === "useRealTimers"
+          ) {
+            clock.timers = callee.property.name === "useFakeTimers" && node.arguments.length === 0;
+            clock.frozen = false;
+          }
+          if (callee.property.name === "setSystemTime" && clock.timers)
+            clock.frozen = node.arguments.length > 0;
+        }
+        if (!clock.timers) return;
+        if (clock.frozen && t.matchesPattern(callee, "Date.now")) mask(callee);
+        if (
+          t.isIdentifier(callee, { name: "setTimeout" }) ||
+          t.matchesPattern(callee, "window.setTimeout") ||
+          t.matchesPattern(callee, "globalThis.setTimeout")
+        )
+          mask(callee);
+      },
+      exit(node) {
+        if (t.isBlockStatement(node)) clock = scopes.pop() ?? clock;
+      },
+    });
+    return chars.join("");
+  } catch {
+    // When parsing fails, retain all the original warnings.
+    return code;
+  }
+}
