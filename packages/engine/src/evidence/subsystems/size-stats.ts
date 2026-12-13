@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, open, readFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import type { GatherContext, SizeStatsEvidence, SizeStatsFile } from "../../sdk/types.js";
 import { countLines } from "../../util/count-lines.js";
 import { listTrackedFiles } from "../../util/git.js";
 
+const BINARY_SAMPLE_BYTES = 8000;
 const SIZE_PROBE_LIMIT = 5000;
 const BYTE_THRESHOLD_FOR_LINE_COUNT = 2 * 1024 * 1024;
 
@@ -50,7 +51,7 @@ export const sizeStatsSubsystem = {
     let totalFilesEffective = 0;
     for (const f of files) {
       totalBytes += f.bytes;
-      if (!f.generated) {
+      if (!f.generated && !f.binary) {
         totalBytesEffective += f.bytes;
         totalFilesEffective += 1;
       }
@@ -117,6 +118,17 @@ function runCheckAttr(cwd: string, paths: string[]): Promise<string | null> {
   });
 }
 
+// Match Git's NUL-byte heuristic without loading large blobs into memory.
+async function prefix(path: string): Promise<Buffer> {
+  const file = await open(path, "r");
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(BINARY_SAMPLE_BYTES));
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+}
+
 async function describeFile(
   cwd: string,
   path: string,
@@ -133,10 +145,13 @@ async function describeFile(
   }
 
   let lines = 0;
-  if (bytes > 0 && bytes < BYTE_THRESHOLD_FOR_LINE_COUNT) {
+  let binary = false;
+  if (bytes > 0) {
     try {
-      const text = await readFile(abs, "utf8");
-      lines = countLines(text);
+      const small = bytes < BYTE_THRESHOLD_FOR_LINE_COUNT;
+      const data = small ? await readFile(abs) : await prefix(abs);
+      binary = data.subarray(0, BINARY_SAMPLE_BYTES).includes(0);
+      if (small && !binary) lines = countLines(data.toString("utf8"));
     } catch {
       lines = 0;
     }
@@ -155,6 +170,7 @@ async function describeFile(
     lines,
     depth: rel.split("/").length,
     generated,
+    binary,
   };
 }
 

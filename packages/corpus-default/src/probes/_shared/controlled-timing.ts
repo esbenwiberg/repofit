@@ -94,6 +94,35 @@ function pollingDelay(loop: Poll, mask: (node: t.Node) => void) {
   }
 }
 
+// Match a timer whose only action is terminating a process. A callback
+// that also resolves a promise can be an actual sleep and stays visible.
+function processDeadline(node: t.CallExpression): boolean {
+  const callback = node.arguments[0];
+  if (!t.isArrowFunctionExpression(callback) && !t.isFunctionExpression(callback)) return false;
+  let action: t.Node = callback.body;
+  if (t.isBlockStatement(action)) {
+    const [statement] = action.body;
+    if (action.body.length !== 1 || !t.isExpressionStatement(statement)) return false;
+    action = statement.expression;
+  }
+  if (!t.isCallExpression(action)) return false;
+  const { callee, arguments: args } = action;
+  if (
+    t.isMemberExpression(callee) &&
+    !callee.computed &&
+    t.isIdentifier(callee.property, { name: "kill" })
+  ) {
+    const signal = args[t.isIdentifier(callee.object, { name: "process" }) ? 1 : 0];
+    return !signal || (t.isStringLiteral(signal) && /^(SIGKILL|SIGTERM)$/.test(signal.value));
+  }
+  return (
+    t.isIdentifier(callee) &&
+    /^signal/i.test(callee.name) &&
+    t.isStringLiteral(args[0]) &&
+    /^(SIGKILL|SIGTERM)$/.test(args[0].value)
+  );
+}
+
 /** Mask individual calls in the SDK's line-preserving text, never an entire line or file. */
 export function maskControlledTiming(path: string, source: string, code: string): string {
   if (
@@ -153,14 +182,14 @@ export function maskControlledTiming(path: string, source: string, code: string)
           if (callee.property.name === "setSystemTime" && clock.timers)
             clock.frozen = node.arguments.length > 0;
         }
-        if (!clock.timers) return;
         if (clock.frozen && t.matchesPattern(callee, "Date.now")) mask(callee);
         if (
           t.isIdentifier(callee, { name: "setTimeout" }) ||
           t.matchesPattern(callee, "window.setTimeout") ||
           t.matchesPattern(callee, "globalThis.setTimeout")
-        )
-          mask(callee);
+        ) {
+          if (clock.timers || processDeadline(node)) mask(callee);
+        }
       },
       exit(node) {
         if (t.isBlockStatement(node)) clock = scopes.pop() ?? clock;

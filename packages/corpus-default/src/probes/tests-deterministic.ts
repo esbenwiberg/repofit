@@ -105,7 +105,7 @@ const FLAKE_PATTERNS: {
 
 export default defineProbe({
   id: "tests.deterministic",
-  version: "1.1.1",
+  version: "1.1.2",
   dimensions: [
     { id: "feedback", weight: 1 },
     { id: "latency", weight: 0.3 },
@@ -122,7 +122,7 @@ export default defineProbe({
     reads should be injected, frozen, or otherwise made explicit. A fetch of
     a reserved host (localhost, loopback, the .test/.example/.invalid TLDs)
     or through a fetch the file binds itself is a stub, not a network call.
-    In JS and TS, explicit fake timers and intervals inside bounded readiness
+    In JS and TS, process termination deadlines, fake timers and intervals inside bounded readiness
     checks are excluded from fixed sleep warnings.
   `,
 
@@ -171,6 +171,33 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "process-deadlines-are-not-sleeps",
+      evidence: {
+        files: {
+          "process.test.mjs": [
+            'const timer = setTimeout(() => child.kill("SIGKILL"), 3000);',
+            "setTimeout(function () { child.kill(); }, 500);",
+            'force = setTimeout(() => signalOwned("SIGKILL"), 2000);',
+            'setTimeout(() => child.kill("SIGTERM"), 500); await page.waitForTimeout(500);',
+            "await new Promise(resolve => setTimeout(() => { child.kill(); resolve(); }, 500));",
+            "setTimeout(() => done(), 500);",
+          ].join("\n"),
+        },
+        size_stats: { files: [{ path: "process.test.mjs" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [4, 5, 6].map((startLine) => ({
+            location: { path: "process.test.mjs", range: { startLine } },
+            severity: "warn" as const,
+            message: "uses fixed sleeps instead of waiting on a condition",
+          })),
+        },
+        score: 50,
+      },
+    },
     {
       name: "fake-clock-and-bounded-polling",
       evidence: {
