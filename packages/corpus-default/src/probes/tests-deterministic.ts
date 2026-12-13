@@ -236,6 +236,69 @@ export default defineProbe({
       },
     },
     {
+      name: "controlled-timing-preserves-nearby-warnings",
+      evidence: {
+        files: {
+          "clock.test.ts": [
+            'it("uses a fake timer", () => { vi.useFakeTimers(); setTimeout(done, 500); Math.random(); });',
+            "async function untilReady() {",
+            "  while (!ready() && Date.now() < deadline) await page.waitForTimeout(200); Date.now();",
+            "}",
+          ].join("\n"),
+        },
+        size_stats: { files: [{ path: "clock.test.ts" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "clock.test.ts", range: { startLine: 1 } },
+              severity: "warn",
+              message: "uses randomness without an obvious seed",
+            },
+            {
+              location: { path: "clock.test.ts", range: { startLine: 3 } },
+              severity: "warn",
+              message: "depends on wall-clock time",
+            },
+          ],
+        },
+        score: 50,
+      },
+    },
+    {
+      name: "caught-retry-guards",
+      evidence: {
+        files: {
+          "clock.test.ts": [
+            "async function untilReady() {",
+            "  for (let i = 0; !ready(); i++) {",
+            "    try { assert.ok(i < 4); } catch { /* retry */ }",
+            "    await page.waitForTimeout(250);",
+            "  }",
+            "  for (let i = 0; i < 4; i++) {",
+            "    try { if (ready()) throw Error(); } catch { /* retry */ }",
+            "    await page.waitForTimeout(250);",
+            "  }",
+            "}",
+          ].join("\n"),
+        },
+        size_stats: { files: [{ path: "clock.test.ts" }] },
+      },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [4, 8].map((startLine) => ({
+            location: { path: "clock.test.ts", range: { startLine } },
+            severity: "warn" as const,
+            message: "uses fixed sleeps instead of waiting on a condition",
+          })),
+        },
+        score: 50,
+      },
+    },
+    {
       name: "quoted-and-live-clock",
       evidence: {
         files: {

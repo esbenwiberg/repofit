@@ -9,10 +9,13 @@ function terms(test: t.Expression): t.Expression[] {
     : [test];
 }
 
-function exits(statement: t.Statement): boolean {
-  if (t.isBlockStatement(statement)) return statement.body.some(exits);
+function exits(statement: t.Statement, catchesThrows: boolean): boolean {
+  if (t.isBlockStatement(statement))
+    return statement.body.some((child) => exits(child, catchesThrows));
   return (
-    t.isBreakStatement(statement) || t.isReturnStatement(statement) || t.isThrowStatement(statement)
+    t.isBreakStatement(statement) ||
+    t.isReturnStatement(statement) ||
+    (!catchesThrows && t.isThrowStatement(statement))
   );
 }
 
@@ -67,10 +70,15 @@ function pollingDelay(loop: Poll, mask: (node: t.Node) => void) {
     if (!t.isLiteral(test)) conditional = true;
   }
   if (loop.test) for (const test of terms(loop.test)) inspect(test, false);
-  function guards(statement: t.Statement) {
-    if (t.isIfStatement(statement) && exits(statement.consequent)) inspect(statement.test, true);
-    if (t.isTryStatement(statement)) for (const s of statement.block.body) guards(s);
+  function guards(statement: t.Statement, catchesThrows: boolean) {
+    if (t.isIfStatement(statement) && exits(statement.consequent, catchesThrows))
+      inspect(statement.test, true);
+    // A catch can turn a throwing guard into another retry.
+    if (t.isTryStatement(statement))
+      for (const child of statement.block.body)
+        guards(child, catchesThrows || Boolean(statement.handler));
     if (
+      !catchesThrows &&
       t.isExpressionStatement(statement) &&
       t.isCallExpression(statement.expression) &&
       t.matchesPattern(statement.expression.callee, "assert.ok")
@@ -79,7 +87,7 @@ function pollingDelay(loop: Poll, mask: (node: t.Node) => void) {
       if (t.isExpression(arg)) for (const test of terms(arg)) inspect(test, false);
     }
   }
-  for (const statement of body) guards(statement);
+  for (const statement of body) guards(statement, false);
   if (bounded && conditional) {
     mask(delay);
     for (const clock of clocks) mask(clock);

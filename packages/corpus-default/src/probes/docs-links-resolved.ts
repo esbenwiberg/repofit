@@ -113,15 +113,27 @@ export default defineProbe({
 
   fixtures: [
     {
-      name: "assets-are-targets-only",
+      name: "markdown-sources-and-asset-targets",
       evidence: agentFixture({
         files: {
-          "docs/guide.mdx": "![diagram](fig.png)",
+          "docs/guide.mdx": "![diagram](fig.png)\n[details](missing.md)",
           "docs/fig.png": "\u0000[bytes](not-a-link)",
           "specs/data.json": "[data](not-a-link)",
         },
       }),
-      expect: { reading: { kind: "inventory", items: [] }, score: 100 },
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "docs/guide.mdx", range: { startLine: 2 } },
+              severity: "warn",
+              message: "broken link → missing.md",
+            },
+          ],
+        },
+        score: 80,
+      },
     },
     {
       name: "missing-image-in-markdown",
