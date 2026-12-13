@@ -300,6 +300,8 @@ export type SizeStatsFile = {
    * existing fixtures; absent means "not generated".
    */
   generated?: boolean;
+  /** NUL byte found in the initial content sample. */
+  binary?: boolean;
 };
 
 export type SizeStatsEvidence = {
@@ -310,7 +312,7 @@ export type SizeStatsEvidence = {
   totalBytes: number;
   totalFiles: number;
   /**
-   * Totals excluding generated files — what an agent actually pays to read.
+   * Totals excluding generated files and binary content — what an agent actually pays to read.
    * Optional for back-compat; consumers should fall back to `totalBytes`
    * when absent.
    */

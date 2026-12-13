@@ -31,7 +31,7 @@ function scopeGlobs(text: string): string[] {
 
 export default defineProbe({
   id: "agent.nested-guides-routed",
-  version: "1.1.0",
+  version: "1.1.1",
   dimensions: [{ id: "context", weight: 1 }],
   tier: "static",
   evidence: ["agent_config", "files", "size_stats"],
@@ -91,8 +91,22 @@ export default defineProbe({
       )
         named.add(dir);
     }
+    const lines = root.text.split("\n");
     for (const ref of extractReferences(root.text)) {
-      if (ref.negated || ref.kind === "skill" || isTemplate(ref.target)) continue;
+      if (ref.kind === "skill" || isTemplate(ref.target)) continue;
+      // A boundary like “`app/` is for the generated app, not this repo”
+      // positively assigns a scope. Keep ignoring plain prohibitions.
+      if (ref.negated) {
+        const line = lines[ref.line - 1] ?? "";
+        const start = line.indexOf(ref.target);
+        if (
+          start < 0 ||
+          !/^[`)]?\s+(?:is|applies)\s+(?:for|to)\s+[^,;]+,\s+not\b/i.test(
+            line.slice(start + ref.target.length),
+          )
+        )
+          continue;
+      }
       const { resolution, path } = resolvePathReference(ref.target, rootDir, tree);
       if (resolution !== "resolves" || path === null) continue;
       if (guides.has(path)) named.add(path);
@@ -129,6 +143,30 @@ export default defineProbe({
   },
 
   fixtures: [
+    {
+      name: "explicit-scope-boundary-is-a-route",
+      evidence: agentFixture({
+        files: {
+          "AGENTS.md":
+            "The guide in\n`template/app/` is for the generated app, not this repository.\nNever follow `other/AGENTS.md`.",
+          "template/app/AGENTS.md": "Run npm test.",
+          "other/AGENTS.md": "Check types.",
+        },
+      }),
+      expect: {
+        reading: {
+          kind: "inventory",
+          items: [
+            {
+              location: { path: "other/AGENTS.md" },
+              severity: "warn",
+              message: "not referenced from AGENTS.md",
+            },
+          ],
+        },
+        score: 70,
+      },
+    },
     {
       name: "general-routing-instruction",
       evidence: agentFixture({

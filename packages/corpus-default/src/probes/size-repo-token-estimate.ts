@@ -4,17 +4,17 @@ const CHARS_PER_TOKEN = 4;
 
 export default defineProbe({
   id: "size.repo-token-estimate",
-  version: "1.1.0",
+  version: "1.1.1",
   dimensions: [{ id: "cost", weight: 1 }],
   tier: "derived",
   evidence: ["size_stats"],
 
   rationale: `
-    Total tracked bytes divided by a rough chars-per-token constant is a
+    Tracked text bytes divided by a rough chars-per-token constant is a
     crude but stable proxy for "how expensive is full-repo context here?".
     The bands are coarse on purpose: precision matters less than separating
     cheap, moderate, expensive, and genuinely huge full-repo context loads.
-    Generated files (lockfiles, \`linguist-generated\`) are excluded from the
+    Binary blobs and generated files (lockfiles, \`linguist-generated\`) are excluded from the
     total — they bloat the byte count without ever entering an agent's context.
   `,
 
