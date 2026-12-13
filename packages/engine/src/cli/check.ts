@@ -116,7 +116,14 @@ export async function check(opts: CheckOptions): Promise<number> {
   reportCorpusOverrides(corpus, opts.output);
   reportUnknownProbeReferences(corpus, config, opts, opts.output);
 
-  const probes = opts.probe ? corpus.probes.filter((p) => p.id === opts.probe) : corpus.probes;
+  const excluded = new Set(config.gate.exclude);
+  if (opts.probe && excluded.has(opts.probe)) {
+    console.error(`probe '${opts.probe}' is excluded by gate.exclude in ${CONFIG_FILENAME}`);
+    return 2;
+  }
+  const probes = corpus.probes.filter(
+    (p) => !excluded.has(p.id) && (!opts.probe || p.id === opts.probe),
+  );
   if (opts.probe && probes.length === 0) {
     console.error(`probe '${opts.probe}' not found in corpus '${corpus.name}'`);
     return 2;
@@ -131,6 +138,8 @@ export async function check(opts: CheckOptions): Promise<number> {
     includeProbes,
   });
   const results = summary.results;
+  if (excluded.size && !results.length)
+    throw new Error("No probes selected. Check gate.exclude and tier selection.");
 
   for (const r of results) {
     if (r.reading.kind === "error")
@@ -176,6 +185,8 @@ export async function check(opts: CheckOptions): Promise<number> {
   const notices = (config.waivers ?? [])
     .filter((w) => expired(w))
     .map((w) => `Expired waiver ignored for ${w.probeId} at ${w.location}`);
+  if (excluded.size)
+    notices.push(`Configured exclusions (gate.exclude): ${[...excluded].join(", ")}`);
   const tracked = evidence.size_stats.trackedPaths?.length;
   if (tracked !== undefined && tracked > evidence.size_stats.totalFiles)
     notices.push(
@@ -380,6 +391,7 @@ function reportUnknownProbeReferences(
     for (const id of Object.keys(dim.probes ?? {}))
       referenced.set(id, `dimensions.${dimId}.probes`);
   }
+  for (const id of config.gate.exclude ?? []) referenced.set(id, "gate.exclude");
   for (const id of Object.keys(config.probes ?? {})) referenced.set(id, "probes");
   for (const w of config.waivers ?? []) referenced.set(w.probeId, "waivers");
   const include =

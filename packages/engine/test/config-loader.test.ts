@@ -53,6 +53,14 @@ describe("config loader", () => {
     expect(isIncludeToken("agent")).toBe(false);
   });
 
+  test("gate.exclude takes exact probe ids only", () => {
+    const config = (exclude: unknown) =>
+      validateConfig({ version: 1, gate: { mode: "advisory", exclude } });
+    expect(config(["specs.present"]).gate.exclude).toEqual(["specs.present"]);
+    for (const invalid of ["specs.present", ["derived"], ["specs.*"], [null], [""]])
+      expect(() => config(invalid)).toThrow(/gate\/exclude/);
+  });
+
   test("full config round-trips through validation", () => {
     const cfg = validateConfig({
       version: 1,
